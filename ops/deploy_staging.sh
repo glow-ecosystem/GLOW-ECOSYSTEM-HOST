@@ -17,6 +17,18 @@ export GLOW_CORE_SERVICE_SECRET="${GLOW_CORE_SERVICE_SECRET:-$(node -e "console.
 export GLOW_CORE_TOKEN_SECRET="${GLOW_CORE_TOKEN_SECRET:-$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")}"
 export GLOW_BILLING_ENABLED="false"
 
+CORE_PID=""
+HOST_PID=""
+cleanup() {
+  if [[ -n "${HOST_PID}" ]]; then
+    kill "${HOST_PID}" 2>/dev/null || true
+  fi
+  if [[ -n "${CORE_PID}" ]]; then
+    kill "${CORE_PID}" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
 echo "[1/4] Verifying public HOST boundary..."
 node "${HOST_ROOT}/scripts/verify_public_boundary.mjs"
 
@@ -35,11 +47,6 @@ PYTHONPATH="${GMAF_PRIVATE_ROOT}/src" \
   --workers 3 \
   >"${GMAF_DATA_DIR}/core.log" 2>&1 &
 CORE_PID=$!
-
-cleanup() {
-  kill "${HOST_PID:-0}" "${CORE_PID:-0}" 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
 
 for _ in $(seq 1 50); do
   if ! kill -0 "${CORE_PID}" 2>/dev/null; then
@@ -65,7 +72,7 @@ for _ in $(seq 1 50); do
     echo "ERROR: Public GLOW HOST exited early (port ${HOST_PORT} in use? check ${GMAF_DATA_DIR}/host.log)" >&2
     exit 1
   fi
-  if node -e "fetch('http://127.0.0.1:${HOST_PORT}/api/v1/health').then(r=>r.json()).then(j=>process.exit(j.host_service==='glow-meta-assurance-host'&&j.core_reachable===true?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
+  if node -e "fetch('http://127.0.0.1:${HOST_PORT}/api/v1/health').then(r=>r.json()).then(j=>process.exit(j.host_service==='glow-meta-assurance-host'&&j.core_reachable===true&&j.sandbox_ready===true?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
     break
   fi
   sleep 0.2

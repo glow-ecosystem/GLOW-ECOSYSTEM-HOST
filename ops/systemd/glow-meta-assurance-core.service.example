@@ -13,7 +13,10 @@ Type=simple
 User=glow-gmaf
 Group=glow-gmaf
 WorkingDirectory=/opt/glow-meta-assurance-factory
+# /etc/glow-gmaf/core.env (chmod 0600) provides GMAF_SERVICE_SECRET and GMAF_TOKEN_SECRET
+# (see ops/core.env.example; GMAF_SERVICE_SECRET must match host.env GLOW_CORE_SERVICE_SECRET).
 EnvironmentFile=/etc/glow-gmaf/core.env
+Environment=PYTHONPATH=/opt/glow-meta-assurance-factory/src
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -B -m gmaf.service.cli \

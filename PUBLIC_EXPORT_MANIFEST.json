@@ -18,6 +18,7 @@
     "contracts/glow_host_api_v1.json",
     "ops/Caddyfile.example",
     "ops/backup_and_rollback.sh",
+    "ops/core.env.example",
     "ops/deploy_staging.sh",
     "ops/smoke_verify.mjs",
     "ops/systemd/glow-meta-assurance-core.service.example",

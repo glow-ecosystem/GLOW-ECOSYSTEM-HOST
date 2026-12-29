@@ -27,6 +27,8 @@ async function main() {
   assert.equal(healthResp.status, 200, `GET /api/v1/health expected 200, got ${healthResp.status}`);
   const health = await healthResp.json();
   assert.equal(health.core_reachable, true, "Private Core must be reachable");
+  assert.equal(health.sandbox_ready, true, "Live OS sandbox probe must report ready");
+  assert.equal(health.os_sandbox_verified_live, true, "OS sandbox must be verified live (not hardcoded)");
   assert.equal(health.billing_enabled, false, "billing_enabled must be false");
   assert.equal(health.os_sandbox, "cgroupv2+bwrap+prlimit+killpg");
 

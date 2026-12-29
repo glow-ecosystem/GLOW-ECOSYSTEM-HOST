@@ -306,6 +306,8 @@ test("GLOW-META-ASSURANCE-HOST hardened staging E2E (Invariants 1-3 + UI/REST/MC
 
   const health = await (await fetch(`${hostUrl}/api/v1/health`)).json();
   assert.equal(health.core_reachable, true);
+  assert.equal(health.sandbox_ready, true);
+  assert.equal(health.os_sandbox_verified_live, true);
   assert.equal(health.billing_enabled, false);
   assert.equal(health.os_sandbox, "cgroupv2+bwrap+prlimit+killpg");
 
@@ -834,4 +836,60 @@ class P(unittest.TestCase):
   const logout = await fetch(`${hostUrl}/api/v1/auth/logout`, { method: "POST", headers: alphaPost });
   assert.equal(logout.status, 200);
   assert.equal((await fetch(`${hostUrl}/api/v1/me`, { headers: alphaGet })).status, 401);
+
+  // 8. Deployment Wiring & Live Health Readiness Negative Control:
+  // Launch a separate Core using runbook GLOW_CORE_* secret names WITHOUT user cgroup v2 D-Bus
+  // -> BOTH Core and Public HOST /api/v1/health MUST return HTTP 503 HOLD (sandbox_ready=false, os_sandbox=null)!
+  const noSbxPort = 18700 + crypto.randomInt(1000, 1900);
+  const noSbxDb = path.join(workDir, "no_sbx.sqlite3");
+  const noSbxEnv = {
+    PATH: process.env.PATH || "/usr/bin:/bin",
+    PYTHONPATH: path.join(GMAF_PRIVATE_ROOT, "src"),
+    GLOW_CORE_SERVICE_SECRET: SERVICE_SECRET,
+    GLOW_CORE_TOKEN_SECRET: TOKEN_SECRET,
+    XDG_RUNTIME_DIR: path.join(workDir, "missing_dbus_runtime"),
+    PYTHONDONTWRITEBYTECODE: "1",
+  };
+  const noSbxCore = spawn(
+    "python3",
+    [
+      "-B", "-m", "gmaf.service.cli",
+      "--gmaf-root", GMAF_PRIVATE_ROOT,
+      "--db", noSbxDb,
+      "--host", "127.0.0.1",
+      "--port", String(noSbxPort),
+      "--workers", "1",
+    ],
+    { env: noSbxEnv, stdio: ["ignore", "pipe", "pipe"] }
+  );
+  const noSbxHostSrv = createHostServer(
+    loadConfig({
+      GLOW_HOST_BIND: "127.0.0.1",
+      GLOW_HOST_PORT: "0",
+      GMAF_CORE_URL: `http://127.0.0.1:${noSbxPort}`,
+      GLOW_HOST_SESSION_SECRET: SESSION_SECRET,
+      GLOW_CORE_SERVICE_SECRET: SERVICE_SECRET,
+      GLOW_BILLING_ENABLED: "false",
+    })
+  );
+  try {
+    await waitForCore(noSbxPort, noSbxCore);
+    await new Promise((resolve) => noSbxHostSrv.listen(0, "127.0.0.1", resolve));
+    const noSbxHostUrl = `http://127.0.0.1:${noSbxHostSrv.address().port}`;
+    const holdResp = await fetch(`${noSbxHostUrl}/api/v1/health`);
+    assert.equal(holdResp.status, 503);
+    const holdDoc = await holdResp.json();
+    assert.equal(holdDoc.status, "HOLD");
+    assert.equal(holdDoc.core_reachable, true);
+    assert.equal(holdDoc.sandbox_ready, false);
+    assert.equal(holdDoc.os_sandbox, null);
+    assert.equal(holdDoc.os_sandbox_verified_live, false);
+    assert.equal(holdDoc.error.error_code, "OS_SANDBOX_UNAVAILABLE");
+  } finally {
+    await new Promise((resolve) => noSbxHostSrv.close(resolve));
+    if (noSbxCore.exitCode === null) {
+      noSbxCore.kill("SIGTERM");
+      await new Promise((resolve) => noSbxCore.once("exit", resolve));
+    }
+  }
 });

@@ -13,26 +13,34 @@
 3. Two separate git checkouts (e.g., `/opt/glow-meta-assurance-factory` private and `/opt/glow-meta-assurance-host` public).
 4. Separate out-of-band F001 signing keys/registries and independent cross-device checkpoint directories for **Glow Code** vs **AI Assurance** (private signing keys NEVER live on the HOST or in git).
 
-## 3. Pre-Flight Public Boundary & Secrets Setup
+## 3. Pre-Flight Public Boundary & Exact Secrets Setup
 ```bash
 npm run verify:boundary
 ```
-Generate strong runtime secrets outside git (`/etc/glow-gmaf/core.env` and `/etc/glow-gmaf/host.env`, mode `0600`):
-```bash
-GLOW_HOST_SESSION_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
-GLOW_CORE_SERVICE_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
-GLOW_CORE_TOKEN_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
-GLOW_HOST_COOKIE_SECURE=true
-GLOW_BILLING_ENABLED=false
-```
+Generate strong runtime secrets outside git (mode `0600`, NEVER echoed to logs or committed to git):
+- **`/etc/glow-gmaf/core.env`** (see `ops/core.env.example` — loaded by `glow-meta-assurance-core.service`, together with `Environment=PYTHONPATH=/opt/glow-meta-assurance-factory/src`):
+  ```bash
+  GMAF_SERVICE_SECRET="<64-hex-shared-service-secret>"
+  GMAF_TOKEN_SECRET="<64-hex-core-session-token-secret>"
+  ```
+- **`/etc/glow-gmaf/host.env`** (see `.env.example` — loaded by `glow-meta-assurance-host.service`):
+  ```bash
+  GMAF_CORE_URL=http://127.0.0.1:8788
+  GLOW_HOST_SESSION_SECRET="<64-hex-host-cookie-secret>"
+  GLOW_CORE_SERVICE_SECRET="<exact-same-64-hex-as-GMAF_SERVICE_SECRET>"
+  GLOW_HOST_COOKIE_SECURE=true
+  GLOW_BILLING_ENABLED=false
+  ```
+*(Note: Private Core CLI accepts `GMAF_SERVICE_SECRET`/`GMAF_TOKEN_SECRET` canonically and also supports the runbook aliases `GLOW_CORE_SERVICE_SECRET`/`GLOW_CORE_TOKEN_SECRET` when used exclusively; conflicting primary + alias values fail closed with `rc=2` without printing secret material.)*
 
 ## 4. Production Deployment (HTTPS + systemd)
 1. Copy and adapt templates:
-   - `ops/systemd/glow-meta-assurance-core.service.example` -> `/etc/systemd/system/glow-meta-assurance-core.service`
+   - `ops/systemd/glow-meta-assurance-core.service.example` -> `/etc/systemd/system/glow-meta-assurance-core.service` (includes `Environment=PYTHONPATH=/opt/glow-meta-assurance-factory/src`)
    - `ops/systemd/glow-meta-assurance-host.service.example` -> `/etc/systemd/system/glow-meta-assurance-host.service`
    - `ops/Caddyfile.example` -> `/etc/caddy/Caddyfile` (set Founder-approved public domain; TLS 1.3 + HSTS + 2 MiB body cap).
-2. Enable and start services:
+2. Enable and start services (only after explicit Founder release authorization):
    ```bash
+   sudo loginctl enable-linger glow-gmaf
    sudo systemctl daemon-reload
    sudo systemctl enable --now glow-meta-assurance-core glow-meta-assurance-host caddy
    ```
@@ -40,7 +48,7 @@ GLOW_BILLING_ENABLED=false
    ```bash
    GLOW_SMOKE_URL=https://assurance.example.com npm run smoke
    ```
-   Verifies HTTP `200`, security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, strict CSP), `core_reachable: true`, `os_sandbox: cgroupv2+bwrap+prlimit+killpg`, `billing_enabled: false`, and unauthenticated `/api/v1/me` -> `401`.
+   Verifies HTTP `200`, security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, strict CSP), `core_reachable: true`, **`sandbox_ready: true`**, **`os_sandbox_verified_live: true`** (live kernel cgroup v2 + bwrap + prlimit probe — NOT a hardcoded string; returns HTTP `503` `HOLD` if worker lacks cgroup v2 / sandbox privileges), `billing_enabled: false`, and unauthenticated `/api/v1/me` -> `401`.
 
 ## 5. One-Command Staging Launch
 ```bash
