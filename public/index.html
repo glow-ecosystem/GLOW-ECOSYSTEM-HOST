@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GLOW Meta Assurance Console — Glow Code &amp; AI Assurance</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">G</div>
+      <div>
+        <h1>GLOW Meta Assurance Console</h1>
+        <p class="subtitle">Unified Public HOST · Glow Code &amp; AI Assurance · Evidence-Governed</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="healthBadge" class="pill pill-muted">Checking core…</span>
+      <span class="pill pill-warn">BILLING DISABLED (PILOT)</span>
+      <div id="userChip" class="user-chip hidden">
+        <span id="userLabel"></span>
+        <button id="logoutBtn" class="btn btn-ghost btn-sm" type="button">Logout</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Unified GLOW Login View -->
+    <section id="loginView" class="card auth-card">
+      <h2>Sign in with your GLOW Account</h2>
+      <p class="muted">
+        One identity across GLOW factories (`Account → Tenant → Role → Entitlement → Plan/Quota`).
+        Entitlements strictly isolate Glow Code and AI Assurance per organization.
+      </p>
+      <form id="loginForm" class="stack">
+        <label>
+          <span>Email</span>
+          <input id="loginEmail" type="email" autocomplete="username" required placeholder="engineer@org.example" />
+        </label>
+        <label>
+          <span>Password</span>
+          <input id="loginPassword" type="password" autocomplete="current-password" required placeholder="••••••••••••" />
+        </label>
+        <button class="btn btn-primary" type="submit">Sign In</button>
+        <p id="loginError" class="error-text hidden"></p>
+      </form>
+      <div class="plan-preview">
+        <h3>Commercial Plan Catalog (Metering Active · Payment Off)</h3>
+        <div id="planGrid" class="grid-2"></div>
+      </div>
+    </section>
+
+    <!-- Authenticated Console -->
+    <section id="appView" class="hidden">
+      <section class="summary-bar card">
+        <div>
+          <div class="meta-label">Organization &amp; Tenant</div>
+          <div id="orgName" class="meta-value">—</div>
+        </div>
+        <div>
+          <div class="meta-label">Role &amp; Plan</div>
+          <div id="planBadge" class="meta-value">—</div>
+        </div>
+        <div>
+          <div class="meta-label">Monthly Quota &amp; Est. Usage</div>
+          <div id="quotaMeter" class="meta-value">—</div>
+        </div>
+        <div>
+          <div class="meta-label">Active Product Entitlements</div>
+          <div id="entitlementBadges" class="badges"></div>
+        </div>
+      </section>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="glowCode" type="button">Glow Code</button>
+        <button class="tab" data-tab="aiAssurance" type="button">AI Assurance (K00–K07)</button>
+        <button class="tab" data-tab="history" type="button">Jobs &amp; Reports</button>
+      </nav>
+
+      <!-- TAB 1: Glow Code -->
+      <section id="tab-glowCode" class="tab-panel card">
+        <div class="panel-head">
+          <div>
+            <h2>Glow Code Assurance</h2>
+            <p class="muted">
+              Runs the frozen audited Glow Code gate &amp; Bridge v1.2.0 on authorized repositories.
+              Produces root-cause findings, SARIF/Markdown/JSON reports, and linked rechecks. Never auto-merges.
+            </p>
+          </div>
+          <span class="pill pill-info">Frozen Core · F001 Out-of-Band Release Gate</span>
+        </div>
+        <form id="glowCodeForm" class="grid-2 form-grid">
+          <label>
+            <span>Target Label</span>
+            <input id="gcLabel" type="text" required placeholder="my-service-pr-42" />
+          </label>
+          <label>
+            <span>Domain</span>
+            <select id="gcDomain">
+              <option value="video-factory">video-factory</option>
+              <option value="ai-workflow">ai-workflow</option>
+              <option value="glow-factory">glow-factory</option>
+            </select>
+          </label>
+          <label class="span-2">
+            <span>Authorized Repository Path / Identifier</span>
+            <input id="gcRepoPath" type="text" required placeholder="Authorized workspace repository path" />
+          </label>
+          <label>
+            <span>Expected Git Revision (Optional 40-hex SHA)</span>
+            <input id="gcRevision" type="text" placeholder="Optional commit SHA pin" />
+          </label>
+          <label>
+            <span>Idempotency Key (Optional)</span>
+            <input id="gcIdem" type="text" placeholder="dedup-key-001" />
+          </label>
+          <div class="span-2 actions">
+            <button class="btn btn-primary" type="submit">Run Glow Code Check</button>
+            <span id="gcMsg" class="muted"></span>
+          </div>
+        </form>
+      </section>
+
+      <!-- TAB 2: AI Assurance -->
+      <section id="tab-aiAssurance" class="tab-panel card hidden">
+        <div class="panel-head">
+          <div>
+            <h2>AI Assurance Engagement (K00–K07)</h2>
+            <p class="muted">
+              Executes frozen K03 criteria packs against an immutable read-only target snapshot, captures
+              claim-scoped evidence &amp; counterevidence, accepts K02 independent reviewer receipts, and tracks K06 retest lineage.
+            </p>
+          </div>
+          <span class="pill pill-info">Scoped AI Assurance F001 (No Glow Code Reuse)</span>
+        </div>
+        <form id="aiForm" class="grid-2 form-grid">
+          <label>
+            <span>Target Label</span>
+            <input id="aiLabel" type="text" required placeholder="glow-workstation-ai-core" />
+          </label>
+          <label>
+            <span>Frozen K03 Criteria Pack</span>
+            <select id="aiCriteriaPack"></select>
+          </label>
+          <label class="span-2">
+            <span>Authorized Repository Path / Target</span>
+            <input id="aiRepoPath" type="text" required placeholder="Authorized repository path" />
+          </label>
+          <label>
+            <span>Subpaths (comma-separated)</span>
+            <input id="aiSubpaths" type="text" value="." />
+          </label>
+          <label>
+            <span>Test Subdirectory (for -B &amp; -O -B verification)</span>
+            <input id="aiTestSubdir" type="text" placeholder="e.g. rp01 or tests" />
+          </label>
+          <label>
+            <span>Expected Git Revision (Optional)</span>
+            <input id="aiRevision" type="text" placeholder="Optional 40-hex SHA" />
+          </label>
+          <label>
+            <span>Idempotency Key (Optional)</span>
+            <input id="aiIdem" type="text" placeholder="ai-dedup-001" />
+          </label>
+          <div class="span-2 actions">
+            <button class="btn btn-primary" type="submit">Start AI Assurance Engagement</button>
+            <span id="aiMsg" class="muted"></span>
+          </div>
+        </form>
+      </section>
+
+      <!-- TAB 3: Jobs & Report Inspector -->
+      <section id="tab-history" class="tab-panel card hidden">
+        <div class="panel-head">
+          <h2>Tenant Jobs, Audit Verdicts &amp; Reports</h2>
+          <div class="actions">
+            <select id="jobFilter">
+              <option value="">All Products</option>
+              <option value="glow_code">Glow Code</option>
+              <option value="ai_assurance">AI Assurance</option>
+            </select>
+            <button id="refreshJobsBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Job ID</th>
+                <th>Product</th>
+                <th>Target</th>
+                <th>Status</th>
+                <th>Verdict</th>
+                <th>Duration</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="jobsTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Live Job Detail & Remediation Drawer -->
+      <section id="jobDetailCard" class="card hidden">
+        <div class="panel-head">
+          <div>
+            <h2 id="detailTitle">Job Detail</h2>
+            <p id="detailMeta" class="muted"></p>
+          </div>
+          <div class="actions">
+            <button id="dlJsonBtn" class="btn btn-ghost btn-sm" type="button">Download JSON</button>
+            <button id="dlMdBtn" class="btn btn-ghost btn-sm" type="button">Download Markdown</button>
+            <button id="dlSarifBtn" class="btn btn-ghost btn-sm hidden" type="button">Download SARIF</button>
+            <button id="recheckBtn" class="btn btn-primary btn-sm" type="button">Recheck / Retest</button>
+          </div>
+        </div>
+        <div id="claimCeilingBanner" class="ceiling-banner"></div>
+        <div id="findingsBox"></div>
+        <div id="claimsBox"></div>
+        <div id="reviewerBox" class="reviewer-panel hidden">
+          <h3>Submit Independent K02 Reviewer Receipt</h3>
+          <form id="reviewerForm" class="grid-2 form-grid">
+            <label>
+              <span>Claim ID</span>
+              <input id="revClaimId" type="text" required placeholder="CLM-AI-AUTH-02" />
+            </label>
+            <label>
+              <span>Independent Finding</span>
+              <select id="revFinding">
+                <option value="SUPPORTED">SUPPORTED</option>
+                <option value="REFUTED">REFUTED</option>
+                <option value="CONFLICTED">CONFLICTED</option>
+                <option value="UNVERIFIED">UNVERIFIED</option>
+              </select>
+            </label>
+            <label class="span-2">
+              <span>Rationale &amp; Counterevidence Checked</span>
+              <input id="revRationale" type="text" required placeholder="Verified root fix and counterexample on immutable snapshot" />
+            </label>
+            <div class="span-2 actions">
+              <button class="btn btn-primary btn-sm" type="submit">Attach K02 Reviewer Receipt</button>
+              <span id="revMsg" class="muted"></span>
+            </div>
+          </form>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

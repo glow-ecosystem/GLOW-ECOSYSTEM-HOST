@@ -1,0 +1,57 @@
+{
+  "schema_version": "glow-host-api-contract-v1",
+  "api_version": "v1",
+  "architecture": "Customer -> Public GLOW HOST (Node 24 stdlib) -> Signed HMAC Gateway -> Private GMAF Core -> Durable WAL Queue/Worker",
+  "identity_hierarchy": "Account -> Organization/Tenant -> Role -> Entitlement(product/feature) -> Plan/Quota",
+  "auth_mechanisms": [
+    "Encrypted HttpOnly SameSite=Strict session cookie + X-CSRF-Token header (Web UI)",
+    "Authorization: Bearer <access_token> (REST API / CLI / MCP clients)"
+  ],
+  "service_boundary_headers": [
+    "X-GLOW-Service-Timestamp",
+    "X-GLOW-Service-Signature (HMAC-SHA256 over METHOD\\nPATH\\nTIMESTAMP\\nBODY_SHA256)",
+    "Idempotency-Key (optional deduplication key for POST job submissions)"
+  ],
+  "rest_endpoints": [
+    { "method": "GET", "path": "/api/v1/health", "auth": "public_summary" },
+    { "method": "GET", "path": "/api/v1/plans", "auth": "public_catalog" },
+    { "method": "POST", "path": "/api/v1/auth/login", "auth": "credentials" },
+    { "method": "POST", "path": "/api/v1/auth/refresh", "auth": "refresh_cookie_or_body" },
+    { "method": "POST", "path": "/api/v1/auth/logout", "auth": "authenticated" },
+    { "method": "GET", "path": "/api/v1/me", "auth": "authenticated" },
+    { "method": "GET", "path": "/api/v1/usage", "auth": "authenticated" },
+    { "method": "GET", "path": "/api/v1/criteria-packs", "auth": "authenticated" },
+    { "method": "POST", "path": "/api/v1/glow-code/jobs", "auth": "entitlement:glow_code:submit" },
+    { "method": "POST", "path": "/api/v1/ai-assurance/engagements", "auth": "entitlement:ai_assurance:submit" },
+    { "method": "GET", "path": "/api/v1/jobs", "auth": "authenticated_tenant_scoped" },
+    { "method": "GET", "path": "/api/v1/jobs/{job_id}", "auth": "authenticated_tenant_scoped" },
+    { "method": "POST", "path": "/api/v1/jobs/{job_id}/recheck", "auth": "entitlement:recheck_or_retest" },
+    { "method": "POST", "path": "/api/v1/jobs/{job_id}/cancel", "auth": "authenticated_tenant_scoped" },
+    { "method": "POST", "path": "/api/v1/jobs/{job_id}/reviewer-receipt", "auth": "entitlement:ai_assurance:review_submit" },
+    { "method": "GET", "path": "/api/v1/jobs/{job_id}/report", "auth": "authenticated_tenant_scoped", "query": "format=json|md|sarif" },
+    { "method": "POST", "path": "/api/v1/jobs/{job_id}/admission", "auth": "entitlement:admission_consume" }
+  ],
+  "mcp_endpoint": {
+    "method": "POST",
+    "path": "/mcp/v1",
+    "alias_path": "/api/v1/mcp",
+    "protocol": "JSON-RPC 2.0",
+    "methods": ["tools/list", "tools/call"],
+    "tools": [
+      "glow_code_submit",
+      "ai_assurance_submit",
+      "job_status",
+      "job_recheck",
+      "job_report"
+    ]
+  },
+  "error_contract": {
+    "400": "BAD_REQUEST",
+    "401": "AUTH_REQUIRED_OR_INVALID",
+    "403": "ENTITLEMENT_OR_CSRF_DENIED",
+    "404": "JOB_NOT_FOUND_OR_CROSS_TENANT",
+    "423": "ACCOUNT_LOCKED",
+    "429": "QUOTA_OR_CONCURRENCY_LIMIT_EXCEEDED",
+    "503": "CORE_UNAVAILABLE_DEGRADED"
+  }
+}

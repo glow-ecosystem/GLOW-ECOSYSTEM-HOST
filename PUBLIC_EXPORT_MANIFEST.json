@@ -1,0 +1,41 @@
+{
+  "schema_version": "glow-public-export-manifest-v1",
+  "repository": "glow-ecosystem/GLOW-META-ASSURANCE-HOST",
+  "runtime_policy": {
+    "node_min_major": 24,
+    "external_npm_dependencies_allowed": 0,
+    "billing_enabled": false
+  },
+  "allowed_files": [
+    ".env.example",
+    ".gitignore",
+    "DEPLOYMENT_RUNBOOK.md",
+    "PLAN_CATALOG.json",
+    "PUBLIC_EXPORT_MANIFEST.json",
+    "README.md",
+    "SECURITY_BOUNDARY.md",
+    "contracts/glow_host_api_v1.json",
+    "ops/deploy_staging.sh",
+    "package.json",
+    "public/app.css",
+    "public/app.js",
+    "public/index.html",
+    "scripts/verify_public_boundary.mjs",
+    "src/config.mjs",
+    "src/core_proxy.mjs",
+    "src/crypto.mjs",
+    "src/redaction.mjs",
+    "src/server.mjs",
+    "tests/host_e2e.test.mjs"
+  ],
+  "forbidden_path_globs": [
+    ".env",
+    "node_modules",
+    "private-runtime",
+    "runtime",
+    "*.pem",
+    "*.key",
+    "*.sqlite",
+    "*.sqlite3"
+  ]
+}

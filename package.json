@@ -1,0 +1,17 @@
+{
+  "name": "glow-meta-assurance-host",
+  "version": "1.0.0-rc1",
+  "description": "Public zero-dependency GLOW HOST Web UI & API/MCP Gateway for GLOW Meta Assurance Factory (Glow Code + AI Assurance).",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "verify:boundary": "node scripts/verify_public_boundary.mjs",
+    "test": "node --test tests/host_e2e.test.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

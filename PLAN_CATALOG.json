@@ -1,0 +1,43 @@
+{
+  "schema_version": "glow-plan-catalog-v1",
+  "billing_enabled": false,
+  "billing_notice": "Commercial plan catalog & quota metering are active for pilot readiness. Real payment collection is disabled until explicit Founder approval.",
+  "plans": [
+    {
+      "plan_id": "glow_code_pro",
+      "display_name": "Glow Code Pro",
+      "products": ["glow_code"],
+      "monthly_job_quota": 500,
+      "max_concurrent_jobs": 4,
+      "estimated_unit_cost_usd": 0.05,
+      "billing_enabled": false
+    },
+    {
+      "plan_id": "ai_assurance_pro",
+      "display_name": "AI Assurance Pro",
+      "products": ["ai_assurance"],
+      "monthly_job_quota": 200,
+      "max_concurrent_jobs": 3,
+      "estimated_unit_cost_usd": 0.25,
+      "billing_enabled": false
+    },
+    {
+      "plan_id": "pilot_combined",
+      "display_name": "GLOW Assurance Combined (Pilot)",
+      "products": ["glow_code", "ai_assurance"],
+      "monthly_job_quota": 1000,
+      "max_concurrent_jobs": 6,
+      "estimated_unit_cost_usd": 0.10,
+      "billing_enabled": false
+    },
+    {
+      "plan_id": "enterprise_custom",
+      "display_name": "GLOW Enterprise Assurance",
+      "products": ["glow_code", "ai_assurance"],
+      "monthly_job_quota": 10000,
+      "max_concurrent_jobs": 16,
+      "estimated_unit_cost_usd": 0.08,
+      "billing_enabled": false
+    }
+  ]
+}
