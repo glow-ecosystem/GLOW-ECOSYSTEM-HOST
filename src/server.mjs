@@ -148,6 +148,51 @@ function stripClientTenantFields(bodyBuf) {
   return bodyBuf;
 }
 
+const ALLOWED_ADMISSION_KEYS = new Set(["admission_doc", "dry_run"]);
+
+function validateHostBoundaryGuard(pathname, method, bodyBuf) {
+  if (method !== "POST" || !bodyBuf || bodyBuf.length === 0) return null;
+  let obj;
+  try {
+    obj = JSON.parse(bodyBuf.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+
+  if (/^\/api\/v1\/jobs\/[^/]+\/admission$/.test(pathname)) {
+    const forbidden = Object.keys(obj).filter((k) => !ALLOWED_ADMISSION_KEYS.has(k));
+    if (forbidden.length > 0) {
+      return {
+        status: 400,
+        body: {
+          error: "CALLER_TRUST_OVERRIDE_FORBIDDEN",
+          error_code: "CALLER_TRUST_OVERRIDE_FORBIDDEN",
+          message: `only admission_doc and optional dry_run may be submitted; forbidden fields: ${forbidden.sort().join(", ")}`,
+        },
+      };
+    }
+  }
+
+  if (/^\/api\/v1\/jobs\/[^/]+\/reviewer-receipt$/.test(pathname)) {
+    if (
+      "independence" in obj ||
+      "independence_class" in obj ||
+      (obj.payload && typeof obj.payload === "object" && ("independence" in obj.payload || "independence_class" in obj.payload))
+    ) {
+      return {
+        status: 403,
+        body: {
+          error: "K02_SELF_LABELED_INDEPENDENCE_FORBIDDEN",
+          error_code: "K02_SELF_LABELED_INDEPENDENCE_FORBIDDEN",
+          message: "caller cannot self-label independence; Core derives it from trusted K02 registry",
+        },
+      };
+    }
+  }
+  return null;
+}
+
 export function createHostServer(config) {
   const proxy = new CoreProxyClient(config);
   const staticPlanCatalog = JSON.parse(fs.readFileSync(PLAN_CATALOG_PATH, "utf8"));
@@ -352,7 +397,14 @@ export function createHostServer(config) {
 
       let bodyBuf = method === "GET" || method === "HEAD" ? Buffer.alloc(0) : await readBody(req);
       if (method === "POST" && isApi) {
-        bodyBuf = stripClientTenantFields(bodyBuf);
+        const guardErr = validateHostBoundaryGuard(pathname, method, bodyBuf);
+        if (guardErr) {
+          return sendJson(res, guardErr.status, guardErr.body);
+        }
+        // Do not strip fields inside signed K02 or admission envelopes
+        if (!/^\/api\/v1\/jobs\/[^/]+\/(?:admission|reviewer-receipt)$/.test(pathname)) {
+          bodyBuf = stripClientTenantFields(bodyBuf);
+        }
       }
 
       const targetPath = pathname === "/mcp/v1" ? "/api/v1/mcp" : pathname;

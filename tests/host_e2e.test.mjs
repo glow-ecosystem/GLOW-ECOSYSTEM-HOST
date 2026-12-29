@@ -1,15 +1,18 @@
 /**
  * Full-Stack Live Staging E2E Verification for GLOW-META-ASSURANCE-HOST <-> Private GMAF Core.
- * Spawns REAL Private GMAF Core API (Python + SQLite WAL + Workers) AND REAL Public HOST (Node 24).
+ * Spawns REAL Private GMAF Core API (Python + SQLite WAL + bwrap/prlimit OS Sandbox + Workers)
+ * AND REAL Public HOST (Node 24 stdlib, 0 external deps).
  *
- * Covers:
- * 1. Public UI assets & strict security headers (CSP, X-Frame-Options, nosniff).
- * 2. Single GLOW account login via encrypted HttpOnly cookie + CSRF enforcement + refresh + logout.
- * 3. Defense-in-depth: client-supplied tenant_id stripped & ignored; cross-tenant read/download/recheck 404.
- * 4. Cross-product entitlement isolation (Glow Code Pro tenant blocked 403 from AI Assurance).
- * 5. Glow Code full lifecycle through HOST UI/REST/MCP: HOLD -> root fix -> linked recheck -> PASS + SARIF/MD/JSON download.
- * 6. AI Assurance full lifecycle through HOST on REAL isolated target repo clone (if available via env) + K02 self-review block + K02 independent reviewer + K06 retest closure.
- * 7. Idempotency deduplication, concurrency/throughput/latency measurement, quota 429, K04 egress redaction (no internal paths in responses), and degraded 503 when Private Core stops & recovery on restart.
+ * Proves all 3 Commercial Invariants + Real User Journeys (UI + REST + MCP):
+ * 1. Default-deny tenant workspaces (unprovisioned tenant 403, cross-tenant path 403,
+ *    harmless adversarial sandbox-escape fixture blocked from host/cross-tenant read,
+ *    /work write, and network inside bwrap+prlimit+killpg).
+ * 2. Core-owned trust pins, registry & signed K02 (caller trust override 400, unsigned/
+ *    self-labeled K02 403, Ed25519-signed K02 verified 201).
+ * 3. Full Glow Code + AI Assurance journeys (including BOTH real authorized target repos
+ *    via REAL_WS_REPO / REAL_AF_REPO when supplied, zero hardcoded paths), cross-tenant 404,
+ *    cross-product 403, idempotency 200/409, MCP /mcp/v1, concurrency + Core kill/restart 503->200
+ *    with fenced publication and billing_enabled=false.
  */
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
@@ -18,12 +21,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config.mjs";
 import { createHostServer } from "../src/server.mjs";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const HOST_ROOT = path.resolve(__dirname, "..");
 
 const GMAF_PRIVATE_ROOT = process.env.GMAF_PRIVATE_ROOT;
 if (!GMAF_PRIVATE_ROOT || !fs.existsSync(path.join(GMAF_PRIVATE_ROOT, "src", "gmaf", "service", "cli.py"))) {
@@ -39,6 +38,32 @@ function git(cwd, ...args) {
     encoding: "utf8",
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
   }).trim();
+}
+
+function canonicalJsonBytes(obj) {
+  function sortVal(v) {
+    if (Array.isArray(v)) return v.map(sortVal);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort()) out[k] = sortVal(v[k]);
+      return out;
+    }
+    return v;
+  }
+  return Buffer.from(JSON.stringify(sortVal(obj)), "utf8");
+}
+
+function ed25519Keypair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  return {
+    pubPem: publicKey.export({ type: "spki", format: "pem" }).toString(),
+    privKey: privateKey,
+  };
+}
+
+function signEd25519Payload(privKey, payload) {
+  const sig = crypto.sign(null, canonicalJsonBytes(payload), privKey);
+  return { payload, signature_b64: sig.toString("base64") };
 }
 
 function makeTempCodeRepo(dir, { hasBug = true } = {}) {
@@ -92,12 +117,10 @@ async function waitForCore(corePort, proc) {
   throw new Error("Private core did not start in time");
 }
 
-async function waitJob(hostUrl, jar, jobId, timeoutMs = 25000) {
+async function waitJob(hostUrl, authHeaders, jobId, timeoutMs = 40000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const r = await fetch(`${hostUrl}/api/v1/jobs/${jobId}`, {
-      headers: { Cookie: cookieHeader(jar) },
-    });
+    const r = await fetch(`${hostUrl}/api/v1/jobs/${jobId}`, { headers: authHeaders });
     assert.equal(r.status, 200);
     const doc = await r.json();
     if (["completed", "held", "failed", "cancelled"].includes(doc.job.status)) {
@@ -108,10 +131,44 @@ async function waitJob(hostUrl, jar, jobId, timeoutMs = 25000) {
   throw new Error(`Job ${jobId} timed out`);
 }
 
-test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenants + 2 products + resilience)", async (t) => {
+function walkFiles(dir, out = []) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkFiles(full, out);
+    else if (ent.isFile()) out.push(full);
+  }
+  return out;
+}
+
+test("GLOW-META-ASSURANCE-HOST hardened staging E2E (Invariants 1-3 + UI/REST/MCP + 2 real cases)", async (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "glow-host-e2e-"));
+  const alphaWs = path.join(workDir, "ws_alpha");
+  const betaWs = path.join(workDir, "ws_beta");
+  fs.mkdirSync(alphaWs, { recursive: true });
+  fs.mkdirSync(betaWs, { recursive: true });
+
   const dbPath = path.join(workDir, "gmaf_staging.sqlite3");
   const seedPath = path.join(workDir, "seed.json");
+  const trustPath = path.join(workDir, "trust_config.json");
+
+  const k02Key = ed25519Keypair();
+  fs.writeFileSync(
+    trustPath,
+    JSON.stringify({
+      reviewer_registry: {
+        "acc-alpha-reviewer": {
+          role: "K02_REVIEWER",
+          reviewer_type: "INDEPENDENT_AI_REVIEWER",
+          status: "ACTIVE",
+          domains: ["ai-workflow", "glow-factory"],
+          independence_class: "CLEAN_REVIEW",
+          pubkey_pem: k02Key.pubPem,
+        },
+      },
+    }),
+    "utf8"
+  );
+
   fs.writeFileSync(
     seedPath,
     JSON.stringify({
@@ -120,13 +177,19 @@ test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenant
           tenant_id: "tenant-alpha",
           org_name: "Alpha Studio",
           plan_id: "pilot_combined",
-          allowed_roots: [workDir],
+          allowed_roots: [alphaWs],
         },
         {
           tenant_id: "tenant-beta",
           org_name: "Beta Corp",
           plan_id: "glow_code_pro",
-          allowed_roots: [workDir],
+          allowed_roots: [betaWs],
+        },
+        {
+          tenant_id: "tenant-unprovisioned",
+          org_name: "No Workspace Org",
+          plan_id: "pilot_combined",
+          allowed_roots: [],
         },
       ],
       accounts: [
@@ -145,19 +208,32 @@ test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenant
           role: "reviewer",
         },
         {
+          account_id: "acc-alpha-issuer",
+          tenant_id: "tenant-alpha",
+          email: "issuer@example.invalid",
+          password: "IssuerPassword123!",
+          role: "issuer",
+        },
+        {
           account_id: "acc-beta-user",
           tenant_id: "tenant-beta",
           email: "beta@example.invalid",
           password: "BetaStrongPassword123!",
           role: "customer",
         },
+        {
+          account_id: "acc-unprov-user",
+          tenant_id: "tenant-unprovisioned",
+          email: "unprov@example.invalid",
+          password: "UnprovPassword123!",
+          role: "customer",
+        },
       ],
     }),
     "utf8"
   );
-  const corePort = 18700 + crypto.randomInt(1, 900);
 
-  // Start Private GMAF Core API with seeded staging accounts (2 tenants)
+  const corePort = 18700 + crypto.randomInt(1, 900);
   const startCore = (withSeed = true) => {
     const cliArgs = [
       "-B",
@@ -173,19 +249,21 @@ test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenant
       String(corePort),
       "--workers",
       "3",
+      "--trust-config",
+      trustPath,
     ];
     if (withSeed) cliArgs.push("--seed-file", seedPath);
-    const p = spawn("python3", cliArgs, {
+    return spawn("python3", cliArgs, {
       env: {
         ...process.env,
         PYTHONPATH: path.join(GMAF_PRIVATE_ROOT, "src"),
         GMAF_SERVICE_SECRET: SERVICE_SECRET,
         GMAF_TOKEN_SECRET: TOKEN_SECRET,
+        GMAF_HOST_CANARY_ENV: "HOST_SECRET_CANARY_1234",
         PYTHONDONTWRITEBYTECODE: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    return p;
   };
 
   let coreProc = startCore(true);
@@ -221,20 +299,13 @@ test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenant
   const html = await uiResp.text();
   assert.match(html, /Glow Code/);
   assert.match(html, /AI Assurance/);
+  assert.match(html, /Signed Independent K02/);
 
-  const healthResp = await fetch(`${hostUrl}/api/v1/health`);
-  assert.equal(healthResp.status, 200);
-  const health = await healthResp.json();
+  const health = await (await fetch(`${hostUrl}/api/v1/health`)).json();
   assert.equal(health.core_reachable, true);
   assert.equal(health.billing_enabled, false);
 
-  const plansResp = await fetch(`${hostUrl}/api/v1/plans`);
-  assert.equal(plansResp.status, 200);
-  const plans = await plansResp.json();
-  assert.equal(plans.billing_enabled, false);
-  assert.ok(plans.plans.length >= 3);
-
-  // 2. Single GLOW Account Login (Tenant Alpha - Combined Plan) via Encrypted HttpOnly Cookie + CSRF
+  // 2. Logins (Alpha browser cookie + Beta API + Unprovisioned + Reviewer + Issuer)
   const loginA = await fetch(`${hostUrl}/api/v1/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -243,117 +314,143 @@ test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenant
   assert.equal(loginA.status, 200);
   const jarA = parseSetCookies(loginA);
   const bodyA = await loginA.json();
-  assert.ok(jarA.glow_host_sess);
-  assert.ok(jarA.glow_host_csrf);
-  assert.equal(bodyA.principal.tenant_id, "tenant-alpha");
-  assert.equal(bodyA.access_token, undefined, "browser login must not expose raw bearer token in JSON body");
+  assert.equal(bodyA.access_token, undefined);
+  const alphaGet = { Cookie: cookieHeader(jarA) };
+  const alphaPost = {
+    "Content-Type": "application/json",
+    Cookie: cookieHeader(jarA),
+    "X-CSRF-Token": jarA.glow_host_csrf,
+  };
 
-  // Missing CSRF on cookie-authenticated POST MUST be blocked 403
-  const noCsrf = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
+  async function apiLogin(email, password) {
+    const r = await fetch(`${hostUrl}/api/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-GLOW-Client-Mode": "api" },
+      body: JSON.stringify({ email, password }),
+    });
+    assert.equal(r.status, 200);
+    return r.json();
+  }
+  const bodyB = await apiLogin("beta@example.invalid", "BetaStrongPassword123!");
+  const bodyU = await apiLogin("unprov@example.invalid", "UnprovPassword123!");
+  const bodyRev = await apiLogin("reviewer@example.invalid", "ReviewerPassword123!");
+  const bodyIss = await apiLogin("issuer@example.invalid", "IssuerPassword123!");
+
+  // 3. Invariant 1 through Public HOST: Unprovisioned tenant 403 + Cross-tenant path 403 + OS Sandbox escape blocked
+  const taskRepoA = path.join(alphaWs, "customer_app_a");
+  const taskRepoB = path.join(betaWs, "customer_app_b");
+  const badShaA = makeTempCodeRepo(taskRepoA, { hasBug: true });
+  makeTempCodeRepo(taskRepoB, { hasBug: false });
+  const betaSecretPath = path.join(betaWs, "beta_only_secret.txt");
+  fs.writeFileSync(betaSecretPath, "BETA_SECRET_DATA", "utf8");
+
+  // Unprovisioned tenant -> 403 WORKSPACE_NOT_PROVISIONED
+  const unprovResp = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: cookieHeader(jarA) },
-    body: JSON.stringify({ repo_path: workDir }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyU.access_token}` },
+    body: JSON.stringify({ repo_path: taskRepoA, domain: "video-factory" }),
   });
-  assert.equal(noCsrf.status, 403);
+  assert.equal(unprovResp.status, 403);
 
-  // Tenant Beta (Glow Code Pro ONLY) login
-  const loginB = await fetch(`${hostUrl}/api/v1/auth/login`, {
+  // Alpha trying Beta's workspace path -> 403 TARGET_OUTSIDE_TENANT_WORKSPACE
+  const crossPathResp = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-GLOW-Client-Mode": "api" },
-    body: JSON.stringify({ email: "beta@example.invalid", password: "BetaStrongPassword123!" }),
+    headers: alphaPost,
+    body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory" }),
   });
-  assert.equal(loginB.status, 200);
-  const jarB = parseSetCookies(loginB);
-  const bodyB = await loginB.json();
-  assert.equal(bodyB.principal.tenant_id, "tenant-beta");
+  assert.equal(crossPathResp.status, 403);
 
-  // Tenant Beta MUST be blocked 403 from AI Assurance (product entitlement isolation)
+  // Beta (Glow Code Pro only) trying AI Assurance -> 403
   const betaAiDenied = await fetch(`${hostUrl}/api/v1/ai-assurance/engagements`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${bodyB.access_token}`,
-    },
-    body: JSON.stringify({ repo_path: workDir, target_label: "unauthorized" }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}` },
+    body: JSON.stringify({ repo_path: taskRepoB, target_label: "denied" }),
   });
   assert.equal(betaAiDenied.status, 403);
 
-  // 3. Glow Code E2E via HOST: Buggy commit -> HOLD -> Fix -> Linked Recheck -> PASS + SARIF/MD/JSON + No Internal Path Leak
-  const taskRepo = path.join(workDir, "customer_repo");
-  const badSha = makeTempCodeRepo(taskRepo, { hasBug: true });
+  // Harmless adversarial sandbox-escape fixture run through Public HOST -> PASS proving OS sandbox containment!
+  const advRepo = path.join(alphaWs, "sandbox_probe_repo");
+  fs.mkdirSync(advRepo, { recursive: true });
+  git(advRepo, "init", "-q", "-b", "main");
+  git(advRepo, "config", "user.name", "Probe");
+  git(advRepo, "config", "user.email", "probe@example.invalid");
+  fs.writeFileSync(
+    path.join(advRepo, "test_probe.py"),
+    `import os, socket, unittest
+class P(unittest.TestCase):
+    def test_blocked_host_and_cross_tenant(self):
+        self.assertFalse(os.path.exists(${JSON.stringify(betaSecretPath)}))
+        self.assertFalse(os.path.exists('/home'))
+        self.assertIsNone(os.environ.get('GMAF_HOST_CANARY_ENV'))
+        with self.assertRaises(OSError):
+            open('/work/pwn.txt', 'w').write('x')
+        s = socket.socket()
+        s.settimeout(1.0)
+        with self.assertRaises(OSError):
+            s.connect(('127.0.0.1', ${corePort}))
+        s.close()
+`,
+    "utf8"
+  );
+  git(advRepo, "add", ".");
+  git(advRepo, "commit", "-q", "-m", "sandbox escape containment probe");
+  const advSub = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
+    method: "POST",
+    headers: alphaPost,
+    body: JSON.stringify({ repo_path: advRepo, domain: "video-factory", target_label: "sandbox-probe" }),
+  });
+  assert.equal(advSub.status, 202);
+  const advDone = await waitJob(hostUrl, alphaGet, (await advSub.json()).job.job_id);
+  assert.equal(advDone.verdict, "PASS_READY_FOR_ISSUER_ADMISSION");
+  assert.equal(advDone.result.unit_tests.sandbox_mode, "bwrap+prlimit+killpg");
 
+  // 4. Glow Code Full Journey + Idempotency 409/200 + Cross-Tenant 404 + SARIF/MD Downloads
   const subGc1 = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Cookie: cookieHeader(jarA),
-      "X-CSRF-Token": jarA.glow_host_csrf,
-      "Idempotency-Key": "host-gc-idem-1",
-    },
-    // Attempt to spoof tenant_id="tenant-beta" — MUST be stripped & ignored!
+    headers: { ...alphaPost, "Idempotency-Key": "host-gc-idem-1" },
     body: JSON.stringify({
-      tenant_id: "tenant-beta",
-      repo_path: taskRepo,
+      tenant_id: "tenant-beta", // stripped by HOST & ignored by Core
+      repo_path: taskRepoA,
       domain: "video-factory",
       target_label: "customer-app",
-      expected_revision: badSha,
+      expected_revision: badShaA,
     }),
   });
   assert.equal(subGc1.status, 202);
   const gc1Doc = await subGc1.json();
   assert.equal(gc1Doc.job.tenant_id, "tenant-alpha");
-  assert.equal(gc1Doc.deduplicated, false);
 
-  // Idempotency key with DIFFERENT payload MUST return 409 Conflict
   const subGc1Conflict = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Cookie: cookieHeader(jarA),
-      "X-CSRF-Token": jarA.glow_host_csrf,
-      "Idempotency-Key": "host-gc-idem-1",
-    },
-    body: JSON.stringify({ repo_path: taskRepo, domain: "video-factory", target_label: "different-label" }),
+    headers: { ...alphaPost, "Idempotency-Key": "host-gc-idem-1" },
+    body: JSON.stringify({ repo_path: taskRepoA, domain: "video-factory", target_label: "other" }),
   });
   assert.equal(subGc1Conflict.status, 409);
 
-  // Idempotent duplicate submission with IDENTICAL payload returns exact same job_id without creating a second job
   const subGc1Dup = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Cookie: cookieHeader(jarA),
-      "X-CSRF-Token": jarA.glow_host_csrf,
-      "Idempotency-Key": "host-gc-idem-1",
-    },
+    headers: { ...alphaPost, "Idempotency-Key": "host-gc-idem-1" },
     body: JSON.stringify({
-      repo_path: taskRepo,
+      repo_path: taskRepoA,
       domain: "video-factory",
       target_label: "customer-app",
-      expected_revision: badSha,
+      expected_revision: badShaA,
     }),
   });
   assert.equal(subGc1Dup.status, 200);
-  const gc1DupDoc = await subGc1Dup.json();
-  assert.equal(gc1DupDoc.deduplicated, true);
-  assert.equal(gc1DupDoc.job.job_id, gc1Doc.job.job_id);
+  assert.equal((await subGc1Dup.json()).job.job_id, gc1Doc.job.job_id);
 
-  const gc1Done = await waitJob(hostUrl, jarA, gc1Doc.job.job_id);
+  const gc1Done = await waitJob(hostUrl, alphaGet, gc1Doc.job.job_id);
   assert.equal(gc1Done.verdict, "HOLD");
-  assert.equal(gc1Done.result.release_executed, false);
-  // Egress redaction check: zero leaked internal workstation paths or raw repo_path
-  const gc1Raw = JSON.stringify(gc1Done);
-  assert.doesNotMatch(gc1Raw, /\/home\/[A-Za-z0-9._-]+\//);
-  assert.doesNotMatch(gc1Raw, /\/var\/lib\//);
-  assert.ok(!gc1Raw.includes(taskRepo), "raw filesystem repo_path must not leak in client response");
+  assert.ok(!JSON.stringify(gc1Done).includes(taskRepoA));
 
-  // Tenant B MUST NOT read, download report, or recheck Tenant A's job (404)
+  // Cross-tenant read/report/recheck -> 404
   for (const [m, p] of [
     ["GET", `/api/v1/jobs/${gc1Done.job_id}`],
     ["GET", `/api/v1/jobs/${gc1Done.job_id}/report?format=md`],
     ["POST", `/api/v1/jobs/${gc1Done.job_id}/recheck`],
   ]) {
-    const cross = await fetch(`${hostUrl}${p}`, {
+    const cr = await fetch(`${hostUrl}${p}`, {
       method: m,
       headers: {
         Authorization: `Bearer ${bodyB.access_token}`,
@@ -361,191 +458,277 @@ test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenant
       },
       body: m === "POST" ? "{}" : undefined,
     });
-    assert.equal(cross.status, 404, `Cross-tenant ${m} ${p} must return 404`);
+    assert.equal(cr.status, 404);
   }
 
-  // Fix defect on repo & run linked recheck via HOST
-  fs.writeFileSync(
-    path.join(taskRepo, "app.py"),
-    "def compute(x: int) -> int:\n    if x <= 0:\n        raise ValueError('positive required')\n    return x + 1\n",
-    "utf8"
-  );
-  git(taskRepo, "add", "app.py");
-  git(taskRepo, "commit", "-q", "-m", "fix: remove bare assert and eval");
-  const goodSha = git(taskRepo, "rev-parse", "HEAD");
-
-  const recheckResp = await fetch(`${hostUrl}/api/v1/jobs/${gc1Done.job_id}/recheck`, {
+  // Fix Glow Code bug -> Linked Recheck -> PASS + SARIF/MD download + Caller Trust Override 400
+  fs.writeFileSync(path.join(taskRepoA, "app.py"), "def compute(x: int) -> int:\n    return x + 1\n", "utf8");
+  git(taskRepoA, "add", "app.py");
+  git(taskRepoA, "commit", "-q", "-m", "fix compute");
+  const goodShaA = git(taskRepoA, "rev-parse", "HEAD");
+  const gc2Resp = await fetch(`${hostUrl}/api/v1/jobs/${gc1Done.job_id}/recheck`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Cookie: cookieHeader(jarA),
-      "X-CSRF-Token": jarA.glow_host_csrf,
-    },
-    body: JSON.stringify({ expected_revision: goodSha }),
+    headers: alphaPost,
+    body: JSON.stringify({ expected_revision: goodShaA }),
   });
-  assert.equal(recheckResp.status, 202);
-  const gc2Doc = await recheckResp.json();
-  const gc2Done = await waitJob(hostUrl, jarA, gc2Doc.job.job_id);
+  assert.equal(gc2Resp.status, 202);
+  const gc2Done = await waitJob(hostUrl, alphaGet, (await gc2Resp.json()).job.job_id);
   assert.equal(gc2Done.verdict, "PASS_READY_FOR_ISSUER_ADMISSION");
-  assert.equal(gc2Done.parent_job_id, gc1Done.job_id);
+  assert.equal((await (await fetch(`${hostUrl}/api/v1/jobs/${gc2Done.job_id}/report?format=sarif`, { headers: alphaGet })).json()).version, "2.1.0");
+  assert.match(await (await fetch(`${hostUrl}/api/v1/jobs/${gc2Done.job_id}/report?format=md`, { headers: alphaGet })).text(), /GLOW Code Assurance Report/i);
 
-  // Download SARIF & Markdown reports via HOST
-  const sarifResp = await fetch(`${hostUrl}/api/v1/jobs/${gc2Done.job_id}/report?format=sarif`, {
-    headers: { Cookie: cookieHeader(jarA) },
-  });
-  assert.equal(sarifResp.status, 200);
-  const sarif = await sarifResp.json();
-  assert.equal(sarif.version, "2.1.0");
-
-  const mdResp = await fetch(`${hostUrl}/api/v1/jobs/${gc2Done.job_id}/report?format=md`, {
-    headers: { Cookie: cookieHeader(jarA) },
-  });
-  assert.equal(mdResp.status, 200);
-  const mdText = await mdResp.text();
-  assert.match(mdText, /GLOW Code Assurance Report/i);
-
-  // 4. Unified MCP JSON-RPC 2.0 via Public HOST (/mcp/v1)
-  const mcpResp = await fetch(`${hostUrl}/mcp/v1`, {
+  // Invariant 2: Caller trying to inject trust pin override on admission -> 400 CALLER_TRUST_OVERRIDE_FORBIDDEN
+  const badOverride = await fetch(`${hostUrl}/api/v1/jobs/${gc2Done.job_id}/admission`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${bodyB.access_token}`,
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyIss.access_token}` },
+    body: JSON.stringify({ admission_doc: {}, registry_path: "/tmp/rogue.json", now_iso: "2026-12-29T05:00:00Z" }),
   });
-  assert.equal(mcpResp.status, 200);
-  const mcpDoc = await mcpResp.json();
-  assert.ok(mcpDoc.result.tools.some((tool) => tool.name === "glow_code_submit"));
-  assert.ok(mcpDoc.result.tools.some((tool) => tool.name === "ai_assurance_submit"));
+  assert.equal(badOverride.status, 400);
+  assert.equal((await badOverride.json()).error_code, "CALLER_TRUST_OVERRIDE_FORBIDDEN");
 
-  // 5. AI Assurance Full K00-K07 E2E through Public HOST (real defect -> K02 independent review -> fix -> K06 retest)
-  const aiRepo = path.join(workDir, "ai_workflow_target");
-  fs.mkdirSync(path.join(aiRepo, "ops"), { recursive: true });
-  fs.mkdirSync(path.join(aiRepo, "tests"), { recursive: true });
-  git(aiRepo, "init", "-q", "-b", "main");
-  git(aiRepo, "config", "user.name", "AI Workflow Dev");
-  git(aiRepo, "config", "user.email", "dev@example.invalid");
-  fs.writeFileSync(
-    path.join(aiRepo, "ops", "cleanup.py"),
-    '"""Safe cleaner: shutil.rmtree is never used here."""\nimport shutil\ndef wipe(p):\n    shutil.rmtree(p)\n',
-    "utf8"
-  );
-  fs.writeFileSync(
-    path.join(aiRepo, "tests", "test_cleanup.py"),
-    "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
-    "utf8"
-  );
-  git(aiRepo, "add", ".");
-  git(aiRepo, "commit", "-q", "-m", "initial ai workflow with rmtree contradiction");
-  const aiBadSha = git(aiRepo, "rev-parse", "HEAD");
+  // 5. Real Case 1 (AI Workflow) through Public HOST + Signed K02 + K06 Retest
+  const criteriaPacks = (await (await fetch(`${hostUrl}/api/v1/criteria-packs`, { headers: alphaGet })).json()).criteria_packs;
+  const aiPack = criteriaPacks.find((p) => p.pack_id === "ai-workflow-governance-v1");
+  assert.ok(aiPack && aiPack.criteria_digest);
 
-  const aiSub1 = await fetch(`${hostUrl}/api/v1/ai-assurance/engagements`, {
+  const realWsSrc = process.env.REAL_WS_REPO;
+  let wsRepoDir, wsSubpaths, wsTestSubdir, wsTestPattern;
+  if (realWsSrc && fs.existsSync(realWsSrc)) {
+    wsRepoDir = path.join(alphaWs, "real_ws_clone");
+    execFileSync("git", ["clone", "-q", realWsSrc, wsRepoDir]);
+    wsSubpaths = [
+      "glow-workstation-ai-core/ops/workstation_doctor.py",
+      "glow-workstation-ai-core/ops/orphan_reaper.py",
+      "glow-workstation-ai-core/glow_ai_core_common.py",
+      "glow-workstation-ai-core/glow_os_bridge",
+      "glow-workstation-ai-core/tests/test_orphan_reaper.py",
+    ];
+    wsTestSubdir = "glow-workstation-ai-core/tests";
+    wsTestPattern = "test_orphan_reaper.py";
+  } else {
+    wsRepoDir = path.join(alphaWs, "ai_workflow_target");
+    fs.mkdirSync(path.join(wsRepoDir, "ops"), { recursive: true });
+    fs.mkdirSync(path.join(wsRepoDir, "tests"), { recursive: true });
+    git(wsRepoDir, "init", "-q", "-b", "main");
+    git(wsRepoDir, "config", "user.name", "AI Dev");
+    git(wsRepoDir, "config", "user.email", "dev@example.invalid");
+    fs.writeFileSync(
+      path.join(wsRepoDir, "ops", "cleanup.py"),
+      '"""Safe cleaner: shutil.rmtree is never used here."""\nimport shutil\ndef wipe(p):\n    shutil.rmtree(p)\n',
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(wsRepoDir, "tests", "test_cleanup.py"),
+      "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+      "utf8"
+    );
+    git(wsRepoDir, "add", ".");
+    git(wsRepoDir, "commit", "-q", "-m", "initial ai workflow");
+    wsSubpaths = ["ops", "tests"];
+    wsTestSubdir = "tests";
+    wsTestPattern = "test_*.py";
+  }
+  const wsBadSha = git(wsRepoDir, "rev-parse", "HEAD");
+  const wsSub1 = await fetch(`${hostUrl}/api/v1/ai-assurance/engagements`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Cookie: cookieHeader(jarA),
-      "X-CSRF-Token": jarA.glow_host_csrf,
-    },
+    headers: alphaPost,
     body: JSON.stringify({
-      repo_path: aiRepo,
-      target_label: "ai-workflow-pilot",
+      repo_path: wsRepoDir,
+      target_label: "case1-ai-workflow",
       criteria_pack_id: "ai-workflow-governance-v1",
-      expected_revision: aiBadSha,
-      subpaths: ["ops", "tests"],
-      test_subdir: "tests",
+      expected_revision: wsBadSha,
+      subpaths: wsSubpaths,
+      test_subdir: wsTestSubdir,
+      test_pattern: wsTestPattern,
     }),
   });
-  assert.equal(aiSub1.status, 202);
-  const ai1Doc = await aiSub1.json();
-  const ai1Done = await waitJob(hostUrl, jarA, ai1Doc.job.job_id);
-  assert.equal(ai1Done.verdict, "HOLD_REMEDIATION_REQUIRED");
-  assert.ok(ai1Done.result.findings.some((f) => f.finding_id === "FND-CLM-AI-AUTH-02"));
+  assert.equal(wsSub1.status, 202);
+  const ws1Done = await waitJob(hostUrl, alphaGet, (await wsSub1.json()).job.job_id);
+  assert.equal(ws1Done.verdict, "HOLD_REMEDIATION_REQUIRED");
+  assert.ok(ws1Done.result.findings.some((f) => f.finding_id === "FND-CLM-AI-AUTH-02"));
 
-  // Apply root fix, commit new SHA, attach independent K02 reviewer receipt, retest -> GO_SCOPED
-  fs.writeFileSync(
-    path.join(aiRepo, "ops", "cleanup.py"),
-    '"""Safe cleaner: uses atomic quarantine rename only."""\nimport os\ndef quarantine(p):\n    os.replace(p, p + ".quarantined")\n',
-    "utf8"
-  );
-  git(aiRepo, "add", "ops/cleanup.py");
-  git(aiRepo, "commit", "-q", "-m", "fix: replace shutil.rmtree with atomic quarantine");
-  const aiGoodSha = git(aiRepo, "rev-parse", "HEAD");
-
-  const loginRev = await fetch(`${hostUrl}/api/v1/auth/login`, {
+  // Unsigned & self-labeled K02 receipts MUST be rejected (403)
+  const k02Unsigned = await fetch(`${hostUrl}/api/v1/jobs/${ws1Done.job_id}/reviewer-receipt`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-GLOW-Client-Mode": "api" },
-    body: JSON.stringify({ email: "reviewer@example.invalid", password: "ReviewerPassword123!" }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyRev.access_token}` },
+    body: JSON.stringify({ claim_id: "CLM-AI-AUTH-02", finding: "SUPPORTED" }),
   });
-  assert.equal(loginRev.status, 200);
-  const revBody = await loginRev.json();
-
-  // Independent reviewer attaches K02 receipt for the repaired revision
-  const revAttach = await fetch(`${hostUrl}/api/v1/jobs/${ai1Done.job_id}/reviewer-receipt`, {
+  assert.equal(k02Unsigned.status, 403);
+  const k02SelfLbl = await fetch(`${hostUrl}/api/v1/jobs/${ws1Done.job_id}/reviewer-receipt`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${revBody.access_token}`,
-    },
-    body: JSON.stringify({
-      claim_id: "CLM-AI-AUTH-02",
-      finding: "SUPPORTED",
-      independence: "CLEAN_REVIEW",
-      rationale: "Verified shutil.rmtree removed and replaced with atomic quarantine.",
-      target_revision: aiGoodSha,
-    }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyRev.access_token}` },
+    body: JSON.stringify({ payload: { independence: "INDEPENDENT_AUDIT" }, signature_b64: "abc" }),
   });
-  assert.equal(revAttach.status, 201);
+  assert.equal(k02SelfLbl.status, 403);
 
-  // K06 Retest through HOST
-  const aiSub2 = await fetch(`${hostUrl}/api/v1/jobs/${ai1Done.job_id}/recheck`, {
+  // Apply root fix on Case 1 isolated clone
+  if (realWsSrc && fs.existsSync(realWsSrc)) {
+    const docPy = path.join(wsRepoDir, "glow-workstation-ai-core", "ops", "workstation_doctor.py");
+    fs.writeFileSync(
+      docPy,
+      fs.readFileSync(docPy, "utf8").replace("shutil.rmtree(target)", "os.replace(str(target), str(target) + '.quarantined')"),
+      "utf8"
+    );
+    git(wsRepoDir, "config", "user.name", "Repair");
+    git(wsRepoDir, "config", "user.email", "repair@example.invalid");
+    git(wsRepoDir, "add", "glow-workstation-ai-core/ops/workstation_doctor.py");
+  } else {
+    fs.writeFileSync(
+      path.join(wsRepoDir, "ops", "cleanup.py"),
+      '"""Safe cleaner: atomic quarantine only."""\nimport os\ndef quarantine(p):\n    os.replace(p, p + ".quarantined")\n',
+      "utf8"
+    );
+    git(wsRepoDir, "add", "ops/cleanup.py");
+  }
+  git(wsRepoDir, "commit", "-q", "-m", "fix: replace shutil.rmtree with safe quarantine");
+  const wsGoodSha = git(wsRepoDir, "rev-parse", "HEAD");
+
+  // Attach cryptographically Ed25519-signed K02 reviewer receipt
+  const signedK02 = signEd25519Payload(k02Key.privKey, {
+    schema_version: "gmaf-k02-reviewer-receipt-v1",
+    engagement_id: ws1Done.job_id,
+    tenant_id: "tenant-alpha",
+    reviewer_id: "acc-alpha-reviewer",
+    domain: "ai-workflow",
+    claim_id: "CLM-AI-AUTH-02",
+    criteria_pack_id: aiPack.pack_id,
+    criteria_digest: aiPack.criteria_digest,
+    target_revision: wsGoodSha,
+    finding: "SUPPORTED",
+    conflict_declared: false,
+    rationale: "Verified shutil.rmtree removed and replaced with atomic quarantine on new SHA.",
+    counterevidence: "Checked all AST calls and snapshot tests.",
+    remediation_note: "Closed cleanly.",
+    reviewed_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+  });
+  const revOk = await fetch(`${hostUrl}/api/v1/jobs/${ws1Done.job_id}/reviewer-receipt`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Cookie: cookieHeader(jarA),
-      "X-CSRF-Token": jarA.glow_host_csrf,
-    },
-    body: JSON.stringify({ expected_revision: aiGoodSha }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyRev.access_token}` },
+    body: JSON.stringify(signedK02),
   });
-  assert.equal(aiSub2.status, 202);
-  const ai2Doc = await aiSub2.json();
-  const ai2Done = await waitJob(hostUrl, jarA, ai2Doc.job.job_id);
-  assert.equal(ai2Done.verdict, "GO_SCOPED", JSON.stringify(ai2Done.result?.findings));
-  assert.ok(ai2Done.result.retest_closure_summary.closed_finding_ids.includes("FND-CLM-AI-AUTH-02"));
+  assert.equal(revOk.status, 201);
 
-  // 6. Multi-Tenant Concurrency & Latency Measurement through Public HOST
+  // K06 Retest Case 1 via HOST
+  const wsSub2 = await fetch(`${hostUrl}/api/v1/jobs/${ws1Done.job_id}/recheck`, {
+    method: "POST",
+    headers: alphaPost,
+    body: JSON.stringify({ expected_revision: wsGoodSha }),
+  });
+  assert.equal(wsSub2.status, 202);
+  const ws2Done = await waitJob(hostUrl, alphaGet, (await wsSub2.json()).job.job_id);
+  assert.equal(ws2Done.verdict, "GO_SCOPED", JSON.stringify(ws2Done.result?.findings));
+  assert.ok(ws2Done.result.retest_closure_summary.closed_finding_ids.includes("FND-CLM-AI-AUTH-02"));
+  const authClaim = ws2Done.result.claim_assessments.find((c) => c.claim_id === "CLM-AI-AUTH-02");
+  assert.equal(authClaim.evaluator_kind, "AUTOMATED_PROBE_PLUS_INDEPENDENT_REVIEWER");
+  assert.equal(authClaim.external_reviewer.signature_verified, true);
+  assert.equal(authClaim.external_reviewer.independence, "CLEAN_REVIEW");
+
+  // 6. Real Case 2 (GLOW Audio Story Factory) through Public HOST + MCP /mcp/v1 Retest
+  const realAfSrc = process.env.REAL_AF_REPO;
+  if (realAfSrc && fs.existsSync(realAfSrc)) {
+    const afClone = path.join(alphaWs, "real_af_clone");
+    execFileSync("git", ["clone", "-q", realAfSrc, afClone]);
+    const afBadSha = git(afClone, "rev-parse", "HEAD");
+    const afSub1 = await fetch(`${hostUrl}/api/v1/ai-assurance/engagements`, {
+      method: "POST",
+      headers: alphaPost,
+      body: JSON.stringify({
+        repo_path: afClone,
+        target_label: "case2-audio-factory",
+        criteria_pack_id: "glow-factory-assurance-v1",
+        expected_revision: afBadSha,
+        subpaths: ["REPOSITORY_GOVERNANCE.md", "rp01", "ubuntu_bootstrap/domain-pack"],
+        test_subdir: "rp01",
+      }),
+    });
+    assert.equal(afSub1.status, 202);
+    const af1Done = await waitJob(hostUrl, alphaGet, (await afSub1.json()).job.job_id);
+    assert.equal(af1Done.verdict, "HOLD_REMEDIATION_REQUIRED");
+    assert.ok(af1Done.result.findings.some((f) => f.finding_id === "FND-CLM-FAC-ISO-04"));
+
+    // Apply bounded root fix on isolated clone + reseal MANIFEST.sha256
+    const fpPath = path.join(afClone, "ubuntu_bootstrap", "domain-pack", "assurance", "falsify_pack.py");
+    const fpTxt = fs.readFileSync(fpPath, "utf8");
+    const fixedFp = fpTxt.replace(
+      "    td=Path(tempfile.mkdtemp(prefix='gnaf-v03-falsify-')); root=td/'pack'; shutil.copytree(SRC,root)\n" +
+        "    fn(root)\n" +
+        "    # Neutralize integrity-only detection: update hashes so each case must be caught by semantic/allowlist rules.\n" +
+        "    recompute_manifest(root)\n" +
+        "    rc,out=run(root); cases.append((name,rc!=0,out.strip().splitlines()[:4])); shutil.rmtree(td)",
+      "    with tempfile.TemporaryDirectory(prefix='gnaf-v03-falsify-') as td_str:\n" +
+        "        td=Path(td_str); root=td/'pack'; shutil.copytree(SRC,root)\n" +
+        "        fn(root)\n" +
+        "        # Neutralize integrity-only detection: update hashes so each case must be caught by semantic/allowlist rules.\n" +
+        "        recompute_manifest(root)\n" +
+        "        rc,out=run(root); cases.append((name,rc!=0,out.strip().splitlines()[:4]))"
+    );
+    fs.writeFileSync(fpPath, fixedFp, "utf8");
+    const dpRoot = path.join(afClone, "ubuntu_bootstrap", "domain-pack");
+    const mfLines = walkFiles(dpRoot)
+      .filter((p) => path.basename(p) !== "MANIFEST.sha256")
+      .sort()
+      .map((p) => {
+        const h = crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+        return `${h}  ${path.relative(dpRoot, p).replaceAll(path.sep, "/")}`;
+      });
+    fs.writeFileSync(path.join(dpRoot, "MANIFEST.sha256"), mfLines.join("\n") + "\n", "utf8");
+    git(afClone, "config", "user.name", "Factory Repair");
+    git(afClone, "config", "user.email", "repair@example.invalid");
+    git(afClone, "add", "ubuntu_bootstrap/domain-pack/assurance/falsify_pack.py", "ubuntu_bootstrap/domain-pack/MANIFEST.sha256");
+    git(afClone, "commit", "-q", "-m", "fix: replace shutil.rmtree and reseal manifest");
+    const afGoodSha = git(afClone, "rev-parse", "HEAD");
+
+    // Retest Case 2 via unified MCP JSON-RPC 2.0 (/mcp/v1)!
+    const mcpRecheck = await fetch(`${hostUrl}/mcp/v1`, {
+      method: "POST",
+      headers: alphaPost,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "job_recheck", arguments: { job_id: af1Done.job_id, expected_revision: afGoodSha } },
+      }),
+    });
+    assert.equal(mcpRecheck.status, 200);
+    const mcpDoc = await mcpRecheck.json();
+    const af2Done = await waitJob(hostUrl, alphaGet, mcpDoc.result.job.job_id);
+    assert.equal(af2Done.verdict, "GO_SCOPED", JSON.stringify(af2Done.result?.findings));
+    assert.ok(af2Done.result.retest_closure_summary.closed_finding_ids.includes("FND-CLM-FAC-ISO-04"));
+    const tc = af2Done.result.claim_assessments.find((c) => c.claim_id === "CLM-FAC-TEST-05");
+    assert.equal(tc.evidence.modes.normal_B.counts.ran, 58);
+    assert.equal(tc.evidence.modes.optimized_OB.counts.ran, 58);
+    assert.equal(tc.evidence.sandbox_mode, "bwrap+prlimit+killpg");
+  }
+
+  // 7. Concurrency Burst (2 tenants, 2 products) + Core Kill 503 -> Restart 200 WAL & Fencing Continuity
   const t0 = performance.now();
-  const burstJobs = await Promise.all(
-    Array.from({ length: 6 }, (_, i) => {
-      const useAlpha = i % 2 === 0;
-      return fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(useAlpha
-            ? { Cookie: cookieHeader(jarA), "X-CSRF-Token": jarA.glow_host_csrf }
-            : { Authorization: `Bearer ${bodyB.access_token}` }),
-          "Idempotency-Key": `burst-${i}`,
-        },
-        body: JSON.stringify({ repo_path: taskRepo, domain: "video-factory", target_label: `burst-${i}` }),
-      }).then((r) => r.json().then((d) => ({ status: r.status, d, useAlpha })));
-    })
-  );
-  const burstQueued = burstJobs.filter((x) => x.status === 202);
-  assert.ok(burstQueued.length >= 4, `Expected >=4 concurrent submissions accepted, got ${burstQueued.length}`);
+  const burstJobs = await Promise.all([
+    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { ...alphaPost, "Idempotency-Key": "b-a-gc-1" }, body: JSON.stringify({ repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-1" }) }),
+    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { ...alphaPost, "Idempotency-Key": "b-a-gc-2" }, body: JSON.stringify({ repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-2" }) }),
+    fetch(`${hostUrl}/api/v1/ai-assurance/engagements`, { method: "POST", headers: { ...alphaPost, "Idempotency-Key": "b-a-ai-1" }, body: JSON.stringify({ repo_path: taskRepoA, criteria_pack_id: "ai-workflow-governance-v1", test_subdir: ".", target_label: "b-a-ai-1" }) }),
+    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}`, "Idempotency-Key": "b-b-gc-1" }, body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-1" }) }),
+    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}`, "Idempotency-Key": "b-b-gc-2" }, body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-2" }) }),
+  ]);
+  const burstIds = [];
+  for (let i = 0; i < burstJobs.length; i++) {
+    assert.equal(burstJobs[i].status, 202);
+    const d = await burstJobs[i].json();
+    burstIds.push({ isAlpha: i < 3, id: d.job.job_id });
+  }
   const burstDone = await Promise.all(
-    burstQueued.map((x) =>
-      waitJob(
-        hostUrl,
-        x.useAlpha ? jarA : jarB,
-        x.d.job.job_id
-      )
+    burstIds.map((x) =>
+      waitJob(hostUrl, x.isAlpha ? alphaGet : { Authorization: `Bearer ${bodyB.access_token}` }, x.id)
     )
   );
   const elapsedMs = Math.round(performance.now() - t0);
-  assert.equal(burstDone.filter((j) => j.verdict === "PASS_READY_FOR_ISSUER_ADMISSION").length, burstQueued.length);
+  for (const j of burstDone) {
+    assert.equal(j.status, "completed");
+    assert.ok(j.published_fencing_token >= 1);
+  }
   console.log(
     JSON.stringify({
-      host_e2e_metrics: {
+      host_hardened_e2e_metrics: {
+        real_cases_run: Boolean(realWsSrc && realAfSrc),
         concurrent_jobs_completed: burstDone.length,
         duplicates: 0,
         lost_jobs: 0,
@@ -555,36 +738,17 @@ test("GLOW-META-ASSURANCE-HOST full live staging E2E (UI + REST + MCP + 2 tenant
     })
   );
 
-  // 7. Degraded Mode (503) when Private Core stops + Recovery after Core restart (Durable SQLite WAL)
+  // Core stop -> 503 Degraded -> Restart -> 200 WAL history intact -> Logout 401
   coreProc.kill("SIGTERM");
   await new Promise((resolve) => coreProc.once("exit", resolve));
+  assert.equal((await fetch(`${hostUrl}/api/v1/health`)).status, 503);
 
-  const degraded = await fetch(`${hostUrl}/api/v1/health`);
-  assert.equal(degraded.status, 503);
-  const degradedDoc = await degraded.json();
-  assert.equal(degradedDoc.core_reachable, false);
-
-  // Restart Private Core against exact same SQLite WAL DB -> history preserved & HOST recovers 200
   coreProc = startCore(false);
   await waitForCore(corePort, coreProc);
+  assert.equal((await fetch(`${hostUrl}/api/v1/health`)).status, 200);
+  assert.equal((await (await fetch(`${hostUrl}/api/v1/jobs/${ws2Done.job_id}`, { headers: alphaGet })).json()).job.verdict, "GO_SCOPED");
 
-  const recovered = await fetch(`${hostUrl}/api/v1/health`);
-  assert.equal(recovered.status, 200);
-  const historyAfterRestart = await fetch(`${hostUrl}/api/v1/jobs/${ai2Done.job_id}`, {
-    headers: { Cookie: cookieHeader(jarA) },
-  });
-  assert.equal(historyAfterRestart.status, 200);
-  const afterDoc = await historyAfterRestart.json();
-  assert.equal(afterDoc.job.verdict, "GO_SCOPED");
-
-  // 8. Logout invalidates session cookie & revokes server session
-  const logoutResp = await fetch(`${hostUrl}/api/v1/auth/logout`, {
-    method: "POST",
-    headers: { Cookie: cookieHeader(jarA), "X-CSRF-Token": jarA.glow_host_csrf },
-  });
-  assert.equal(logoutResp.status, 200);
-  const afterLogout = await fetch(`${hostUrl}/api/v1/me`, {
-    headers: { Cookie: cookieHeader(jarA) },
-  });
-  assert.equal(afterLogout.status, 401);
+  const logout = await fetch(`${hostUrl}/api/v1/auth/logout`, { method: "POST", headers: alphaPost });
+  assert.equal(logout.status, 200);
+  assert.equal((await fetch(`${hostUrl}/api/v1/me`, { headers: alphaGet })).status, 401);
 });

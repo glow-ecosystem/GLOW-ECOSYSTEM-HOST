@@ -112,8 +112,8 @@ function renderAuthenticated(p) {
 async function refreshUsage() {
   try {
     const u = await api("GET", "/api/v1/usage");
-    const estUsd = ((u.estimated_cost_millicents || 0) / 100000).toFixed(4);
-    $("quotaMeter").textContent = `${u.jobs_this_month} / ${u.monthly_job_quota} jobs · Active ${u.active_jobs}/${u.max_concurrent_jobs} · Est. $${estUsd}`;
+    const estUsd = Number(u.estimated_cost_usd_total ?? 0).toFixed(4);
+    $("quotaMeter").textContent = `${u.daily_jobs_used ?? 0} / ${u.daily_job_limit ?? "—"} today · Active ${u.inflight_jobs ?? 0}/${u.max_concurrent_jobs ?? "—"} · Est. $${estUsd}`;
   } catch {
     // ignore
   }
@@ -338,16 +338,13 @@ $("aiForm").addEventListener("submit", async (e) => {
 $("reviewerForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!state.selectedJob) return;
-  $("revMsg").textContent = "Attaching…";
+  $("revMsg").textContent = "Verifying Ed25519 signature & attaching…";
   try {
-    await api("POST", `/api/v1/jobs/${encodeURIComponent(state.selectedJob.job_id)}/reviewer-receipt`, {
-      claim_id: $("revClaimId").value.trim(),
-      finding: $("revFinding").value,
-      rationale: $("revRationale").value.trim(),
-    });
-    $("revMsg").textContent = "K02 independent reviewer receipt recorded.";
+    const envelope = JSON.parse($("revEnvelope").value.trim());
+    await api("POST", `/api/v1/jobs/${encodeURIComponent(state.selectedJob.job_id)}/reviewer-receipt`, envelope);
+    $("revMsg").textContent = "Signed K02 independent reviewer receipt verified & recorded.";
   } catch (err) {
-    $("revMsg").textContent = `Blocked: ${err.message}`;
+    $("revMsg").textContent = `Rejected: ${err.message}`;
   }
 });
 

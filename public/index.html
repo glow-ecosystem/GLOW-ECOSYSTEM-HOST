@@ -219,27 +219,18 @@
         <div id="findingsBox"></div>
         <div id="claimsBox"></div>
         <div id="reviewerBox" class="reviewer-panel hidden">
-          <h3>Submit Independent K02 Reviewer Receipt</h3>
-          <form id="reviewerForm" class="grid-2 form-grid">
+          <h3>Submit Signed Independent K02 Reviewer Receipt (Ed25519)</h3>
+          <p class="muted">
+            Paste the out-of-band Ed25519-signed K02 envelope (<code>{"payload": {...}, "signature_b64": "..."}</code>).
+            Core verifies signature, enrolled reviewer authority, exact revision &amp; frozen criteria digest; independence cannot be self-labeled.
+          </p>
+          <form id="reviewerForm" class="stack">
             <label>
-              <span>Claim ID</span>
-              <input id="revClaimId" type="text" required placeholder="CLM-AI-AUTH-02" />
+              <span>Signed K02 Receipt JSON Envelope</span>
+              <textarea id="revEnvelope" rows="5" required placeholder='{"payload":{"schema_version":"gmaf-k02-reviewer-receipt-v1",...},"signature_b64":"..."}'></textarea>
             </label>
-            <label>
-              <span>Independent Finding</span>
-              <select id="revFinding">
-                <option value="SUPPORTED">SUPPORTED</option>
-                <option value="REFUTED">REFUTED</option>
-                <option value="CONFLICTED">CONFLICTED</option>
-                <option value="UNVERIFIED">UNVERIFIED</option>
-              </select>
-            </label>
-            <label class="span-2">
-              <span>Rationale &amp; Counterevidence Checked</span>
-              <input id="revRationale" type="text" required placeholder="Verified root fix and counterexample on immutable snapshot" />
-            </label>
-            <div class="span-2 actions">
-              <button class="btn btn-primary btn-sm" type="submit">Attach K02 Reviewer Receipt</button>
+            <div class="actions">
+              <button class="btn btn-primary btn-sm" type="submit">Verify &amp; Attach Signed K02 Receipt</button>
               <span id="revMsg" class="muted"></span>
             </div>
           </form>
