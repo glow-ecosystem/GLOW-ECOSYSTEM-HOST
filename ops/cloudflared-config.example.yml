@@ -1,0 +1,17 @@
+# Named Persistent Cloudflare Tunnel Template for Stable Commercial HTTPS Domain
+# POLICY: NEVER use ephemeral `trycloudflare.com` quick tunnels for customer or pilot URLs.
+# Create a named tunnel bound to the Founder-approved domain only after Founder authorization:
+#   cloudflared tunnel login
+#   cloudflared tunnel create glow-meta-assurance-prod
+#   cloudflared tunnel route dns glow-meta-assurance-prod assurance.example.com
+
+tunnel: REPLACE_WITH_NAMED_TUNNEL_UUID
+credentials-file: /etc/cloudflared/REPLACE_WITH_NAMED_TUNNEL_UUID.json
+
+ingress:
+  - hostname: assurance.example.com
+    service: http://127.0.0.1:8792
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  - service: http_status:404

@@ -9,7 +9,7 @@ const MIN_SECRET_LEN = 32;
 
 export function loadConfig(env = process.env) {
   const host = String(env.GLOW_HOST_BIND || "127.0.0.1").trim();
-  const port = Number.parseInt(String(env.GLOW_HOST_PORT || "8790"), 10);
+  const port = Number.parseInt(String(env.GLOW_HOST_PORT || "8792"), 10);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error("INVALID_CONFIG: GLOW_HOST_PORT must be an integer 0..65535");
   }
@@ -50,6 +50,10 @@ export function loadConfig(env = process.env) {
     1000,
     Math.min(120000, Number.parseInt(String(env.GLOW_HOST_TIMEOUT_MS || "20000"), 10) || 20000)
   );
+  const healthRateLimitPerMin = Math.max(
+    1,
+    Math.min(600, Number.parseInt(String(env.GLOW_HOST_HEALTH_RPM || "30"), 10) || 30)
+  );
   const cookieSecure = String(env.GLOW_HOST_COOKIE_SECURE || "false").toLowerCase() === "true";
 
   const tlsCertPath = String(env.GLOW_HOST_TLS_CERT || "").trim();
@@ -73,6 +77,7 @@ export function loadConfig(env = process.env) {
     coreServiceSecret,
     billingEnabled: false,
     timeoutMs,
+    healthRateLimitPerMin,
     cookieSecure,
     tlsOptions,
   });

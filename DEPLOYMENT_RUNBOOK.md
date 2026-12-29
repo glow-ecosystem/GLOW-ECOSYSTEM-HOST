@@ -33,22 +33,34 @@ Generate strong runtime secrets outside git (mode `0600`, NEVER echoed to logs o
   ```
 *(Note: Private Core CLI accepts `GMAF_SERVICE_SECRET`/`GMAF_TOKEN_SECRET` canonically and also supports the runbook aliases `GLOW_CORE_SERVICE_SECRET`/`GLOW_CORE_TOKEN_SECRET` when used exclusively; conflicting primary + alias values fail closed with `rc=2` without printing secret material.)*
 
-## 4. Production Deployment (HTTPS + systemd)
+## 4. Production Deployment (Stable HTTPS Domain + Reboot-Safe systemd + Monitoring)
+**Stable Domain Policy:** NEVER expose ephemeral random `trycloudflare.com` URLs as a commercial or ongoing pilot address. Use EITHER:
+- **Option A — Caddy v2 TLS 1.3 Reverse Proxy (`ops/Caddyfile.example`):** Uses valid Caddy v2 syntax (`tls { protocols tls1.3 }`) proxying `https://<founder-approved-domain>` -> `127.0.0.1:8792` (`health_interval 30s`).
+- **Option B — Named Persistent Cloudflare Tunnel (`ops/cloudflared-config.example.yml`):** Binds a dedicated named tunnel UUID and DNS CNAME (`assurance.example.com` -> `http://127.0.0.1:8792`).
+
+### Install Services, Backup Timer & Health Monitor (Only After Explicit Founder Authorization)
 1. Copy and adapt templates:
    - `ops/systemd/glow-meta-assurance-core.service.example` -> `/etc/systemd/system/glow-meta-assurance-core.service` (includes `Environment=PYTHONPATH=/opt/glow-meta-assurance-factory/src`)
-   - `ops/systemd/glow-meta-assurance-host.service.example` -> `/etc/systemd/system/glow-meta-assurance-host.service`
-   - `ops/Caddyfile.example` -> `/etc/caddy/Caddyfile` (set Founder-approved public domain; TLS 1.3 + HSTS + 2 MiB body cap).
-2. Enable and start services (only after explicit Founder release authorization):
+   - `ops/systemd/glow-meta-assurance-host.service.example` -> `/etc/systemd/system/glow-meta-assurance-host.service` (binds `127.0.0.1:8792`, `GLOW_HOST_HEALTH_RPM=30`)
+   - `ops/systemd/glow-meta-assurance-backup.{service,timer}.example` -> daily online SQLite WAL backup + integrity check
+   - `ops/systemd/glow-meta-assurance-healthcheck.{service,timer}.example` -> 5-minute automated health monitor
+   - `ops/Caddyfile.example` -> `/etc/caddy/Caddyfile` (or `ops/cloudflared-config.example.yml` -> `/etc/cloudflared/config.yml`).
+2. Enable unattended reboot survival & start services (requires Founder `sudo` approval):
    ```bash
    sudo loginctl enable-linger glow-gmaf
    sudo systemctl daemon-reload
-   sudo systemctl enable --now glow-meta-assurance-core glow-meta-assurance-host caddy
+   sudo systemctl enable --now \
+     glow-meta-assurance-core.service \
+     glow-meta-assurance-host.service \
+     glow-meta-assurance-backup.timer \
+     glow-meta-assurance-healthcheck.timer
    ```
 3. Run live post-deploy smoke verification:
    ```bash
    GLOW_SMOKE_URL=https://assurance.example.com npm run smoke
    ```
-   Verifies HTTP `200`, security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, strict CSP), `core_reachable: true`, **`sandbox_ready: true`**, **`os_sandbox_verified_live: true`** (live kernel cgroup v2 + bwrap + prlimit probe — NOT a hardcoded string; returns HTTP `503` `HOLD` if worker lacks cgroup v2 / sandbox privileges), `billing_enabled: false`, and unauthenticated `/api/v1/me` -> `401`.
+   Verifies HTTP `200`, security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, strict CSP), `core_reachable: true`, **`sandbox_ready: true`** (backed by Core's single-flight TTL probe cache — default 15s OK / 5s failure — and per-IP rate limiting `GLOW_HOST_HEALTH_RPM=30` returning `429` on abuse, with ZERO internal probe/path details leaked publicly), `billing_enabled: false`, and unauthenticated `/api/v1/me` -> `401`.
+4. **Reboot Survival Verification:** After a controlled reboot, confirm `systemctl is-active glow-meta-assurance-core glow-meta-assurance-host`, `systemctl list-timers 'glow-meta-assurance-*'`, and `npm run smoke` all return green with prior SQLite WAL job history intact.
 
 ## 5. One-Command Staging Launch
 ```bash

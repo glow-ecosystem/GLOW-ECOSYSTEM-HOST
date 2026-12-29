@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 
-const baseUrl = (process.env.GLOW_SMOKE_URL || "http://127.0.0.1:8790").replace(/\/+$/, "");
+const baseUrl = (process.env.GLOW_SMOKE_URL || "http://127.0.0.1:8792").replace(/\/+$/, "");
 
 async function main() {
   const t0 = performance.now();
@@ -22,22 +22,23 @@ async function main() {
   assert.match(html, /Glow Code/);
   assert.match(html, /AI Assurance/);
 
-  // 2. Health endpoint: Core reachable + cgroup v2 sandbox active + billing OFF
+  // 2. Public health endpoint: Core reachable + sandbox ready + billing OFF + zero internal probe leak
   const healthResp = await fetch(`${baseUrl}/api/v1/health`);
   assert.equal(healthResp.status, 200, `GET /api/v1/health expected 200, got ${healthResp.status}`);
   const health = await healthResp.json();
+  assert.equal(health.status, "ok");
   assert.equal(health.core_reachable, true, "Private Core must be reachable");
-  assert.equal(health.sandbox_ready, true, "Live OS sandbox probe must report ready");
-  assert.equal(health.os_sandbox_verified_live, true, "OS sandbox must be verified live (not hardcoded)");
+  assert.equal(health.sandbox_ready, true, "Live TTL-backed OS sandbox probe must report ready");
   assert.equal(health.billing_enabled, false, "billing_enabled must be false");
-  assert.equal(health.os_sandbox, "cgroupv2+bwrap+prlimit+killpg");
+  assert.equal(health.os_sandbox_probe, undefined, "public health MUST NOT leak internal probe details");
+  assert.equal(health.os_sandbox, undefined, "public health MUST NOT leak internal sandbox implementation string");
 
   // 3. Commercial plan catalog (billing OFF)
   const plansResp = await fetch(`${baseUrl}/api/v1/plans`);
   assert.equal(plansResp.status, 200, `GET /api/v1/plans expected 200, got ${plansResp.status}`);
   const plans = await plansResp.json();
   assert.equal(plans.billing_enabled, false);
-  assert.ok(Array.isArray(plans.plans) && plans.plans.length >= 3);
+  assert.ok(Array.isArray(plans.plans) && plans.plans.length >= 4);
 
   // 4. Unauthenticated /api/v1/me MUST fail-closed with 401
   const meResp = await fetch(`${baseUrl}/api/v1/me`);
@@ -50,7 +51,7 @@ async function main() {
         smoke_status: "PASS",
         target_url: baseUrl,
         core_reachable: health.core_reachable,
-        os_sandbox: health.os_sandbox || null,
+        sandbox_ready: health.sandbox_ready,
         billing_enabled: health.billing_enabled,
         plans_count: plans.plans.length,
         elapsed_ms: elapsedMs,

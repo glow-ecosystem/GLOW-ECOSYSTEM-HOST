@@ -1,0 +1,12 @@
+[Unit]
+Description=GLOW Meta Assurance Daily Online SQLite WAL Backup & Verify
+After=glow-meta-assurance-core.service
+
+[Service]
+Type=oneshot
+User=glow-gmaf
+Group=glow-gmaf
+ExecStart=/opt/glow-meta-assurance-host/ops/backup_and_rollback.sh backup \
+  --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
+  --out-dir /var/backups/glow-gmaf
+UMask=0077

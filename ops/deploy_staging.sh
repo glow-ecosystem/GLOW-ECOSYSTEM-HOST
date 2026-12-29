@@ -10,7 +10,7 @@ HOST_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 : "${GMAF_PRIVATE_ROOT:?Set GMAF_PRIVATE_ROOT to the local private GLOW-META-ASSURANCE-FACTORY checkout}"
 GMAF_DATA_DIR="${GMAF_DATA_DIR:-$(mktemp -d -t glow-gmaf-staging-XXXXXX)}"
 CORE_PORT="${GMAF_CORE_PORT:-8788}"
-HOST_PORT="${GLOW_HOST_PORT:-8790}"
+HOST_PORT="${GLOW_HOST_PORT:-8792}"
 
 export GLOW_HOST_SESSION_SECRET="${GLOW_HOST_SESSION_SECRET:-$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")}"
 export GLOW_CORE_SERVICE_SECRET="${GLOW_CORE_SERVICE_SECRET:-$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")}"

@@ -197,6 +197,34 @@ export function createHostServer(config) {
   const proxy = new CoreProxyClient(config);
   const staticPlanCatalog = JSON.parse(fs.readFileSync(PLAN_CATALOG_PATH, "utf8"));
   const staticApiContract = JSON.parse(fs.readFileSync(API_CONTRACT_PATH, "utf8"));
+  const healthRpm = Number(config.healthRateLimitPerMin || 30);
+  const healthBuckets = new Map();
+  const MAX_HEALTH_BUCKETS = 4096;
+
+  function checkHealthRateLimit(req) {
+    const now = Date.now();
+    const winMs = 60_000;
+    const rawIp = String(req.headers["x-real-ip"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+    if (healthBuckets.size >= MAX_HEALTH_BUCKETS && !healthBuckets.has(rawIp)) {
+      for (const [k, arr] of healthBuckets.entries()) {
+        if (!arr.length || now - arr[arr.length - 1] >= winMs) healthBuckets.delete(k);
+      }
+      if (healthBuckets.size >= MAX_HEALTH_BUCKETS) {
+        const oldestKey = healthBuckets.keys().next().value;
+        if (oldestKey !== undefined) healthBuckets.delete(oldestKey);
+      }
+    }
+    const prev = healthBuckets.get(rawIp) || [];
+    const fresh = prev.filter((ts) => now - ts < winMs);
+    if (fresh.length >= healthRpm) {
+      healthBuckets.set(rawIp, fresh);
+      const retryAfterSec = Math.max(1, Math.ceil((winMs - (now - fresh[0])) / 1000));
+      return { allowed: false, retryAfterSec };
+    }
+    fresh.push(now);
+    healthBuckets.set(rawIp, fresh);
+    return { allowed: true, retryAfterSec: 0 };
+  }
 
   async function handleRequest(req, res) {
     const method = String(req.method || "GET").toUpperCase();
@@ -227,8 +255,22 @@ export function createHostServer(config) {
         return sendJson(res, 200, staticApiContract);
       }
 
-      // 2. Public health summary (checks live Private Core reachability + live OS sandbox readiness)
+      // 2. Public health summary (rate-limited, TTL-backed Core readiness, zero internal leakage)
       if (method === "GET" && pathname === "/api/v1/health") {
+        const rl = checkHealthRateLimit(req);
+        if (!rl.allowed) {
+          return sendJson(
+            res,
+            429,
+            {
+              status: "rate_limited",
+              error_code: "HEALTH_RATE_LIMITED",
+              message: "public health rate limit exceeded",
+              retry_after_sec: rl.retryAfterSec,
+            },
+            { "Retry-After": String(rl.retryAfterSec) }
+          );
+        }
         const core = await proxy.forward({ method: "GET", pathWithQuery: "/api/v1/health" });
         const coreResponded = Boolean(core.json && core.json.service === "gmaf-private-core");
         const sandboxReady = Boolean(core.ok && core.json && core.json.sandbox_ready === true);
@@ -238,11 +280,8 @@ export function createHostServer(config) {
             host_service: "glow-meta-assurance-host",
             core_reachable: coreResponded,
             sandbox_ready: false,
-            os_sandbox: null,
-            os_sandbox_verified_live: false,
-            os_sandbox_probe: coreResponded ? core.json.os_sandbox_probe || null : null,
             billing_enabled: false,
-            error: coreResponded ? { error_code: core.json.os_sandbox_probe?.error_code || "OS_SANDBOX_UNAVAILABLE" } : core.json,
+            error_code: coreResponded ? "SANDBOX_UNAVAILABLE" : "CORE_UNAVAILABLE",
           });
         }
         return sendJson(res, 200, {
@@ -253,10 +292,6 @@ export function createHostServer(config) {
           sandbox_ready: true,
           billing_enabled: false,
           products: core.json.products || ["glow_code", "ai_assurance"],
-          ai_provider_mode: core.json.ai_provider?.mode || "LOCAL_OFFLINE_ONLY",
-          os_sandbox: core.json.os_sandbox || null,
-          os_sandbox_verified_live: Boolean(core.json.os_sandbox_probe?.verified_live),
-          criteria_packs: core.json.criteria_packs || [],
         });
       }
 

@@ -305,11 +305,12 @@ test("GLOW-META-ASSURANCE-HOST hardened staging E2E (Invariants 1-3 + UI/REST/MC
   assert.match(html, /Signed Independent K02/);
 
   const health = await (await fetch(`${hostUrl}/api/v1/health`)).json();
+  assert.equal(health.status, "ok");
   assert.equal(health.core_reachable, true);
   assert.equal(health.sandbox_ready, true);
-  assert.equal(health.os_sandbox_verified_live, true);
   assert.equal(health.billing_enabled, false);
-  assert.equal(health.os_sandbox, "cgroupv2+bwrap+prlimit+killpg");
+  assert.equal(health.os_sandbox_probe, undefined, "public health must not leak internal probe details");
+  assert.equal(health.os_sandbox, undefined, "public health must not leak internal sandbox implementation string");
 
   // Run live post-deploy smoke verifier asynchronously so in-process HOST event loop serves requests
   const hostRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
@@ -869,6 +870,7 @@ class P(unittest.TestCase):
       GMAF_CORE_URL: `http://127.0.0.1:${noSbxPort}`,
       GLOW_HOST_SESSION_SECRET: SESSION_SECRET,
       GLOW_CORE_SERVICE_SECRET: SERVICE_SECRET,
+      GLOW_HOST_HEALTH_RPM: "3",
       GLOW_BILLING_ENABLED: "false",
     })
   );
@@ -882,9 +884,16 @@ class P(unittest.TestCase):
     assert.equal(holdDoc.status, "HOLD");
     assert.equal(holdDoc.core_reachable, true);
     assert.equal(holdDoc.sandbox_ready, false);
-    assert.equal(holdDoc.os_sandbox, null);
-    assert.equal(holdDoc.os_sandbox_verified_live, false);
-    assert.equal(holdDoc.error.error_code, "OS_SANDBOX_UNAVAILABLE");
+    assert.equal(holdDoc.error_code, "SANDBOX_UNAVAILABLE");
+    assert.equal(holdDoc.os_sandbox_probe, undefined, "public 503 health must not leak internal probe stderr/paths");
+
+    // 9. Public /api/v1/health rate-limiting proof (GLOW_HOST_HEALTH_RPM=3 -> 4th call returns 429 + Retry-After)
+    assert.equal((await fetch(`${noSbxHostUrl}/api/v1/health`)).status, 503);
+    assert.equal((await fetch(`${noSbxHostUrl}/api/v1/health`)).status, 503);
+    const rlResp = await fetch(`${noSbxHostUrl}/api/v1/health`);
+    assert.equal(rlResp.status, 429);
+    assert.ok(Number(rlResp.headers.get("retry-after")) >= 1);
+    assert.equal((await rlResp.json()).error_code, "HEALTH_RATE_LIMITED");
   } finally {
     await new Promise((resolve) => noSbxHostSrv.close(resolve));
     if (noSbxCore.exitCode === null) {
@@ -892,4 +901,10 @@ class P(unittest.TestCase):
       await new Promise((resolve) => noSbxCore.once("exit", resolve));
     }
   }
+
+  // 10. Validate ops/Caddyfile.example uses valid Caddy v2 TLS 1.3 block syntax and port 8792
+  const caddyTxt = fs.readFileSync(path.join(hostRoot, "ops", "Caddyfile.example"), "utf8");
+  assert.match(caddyTxt, /tls\s*\{\s*protocols\s+tls1\.3\s*\}/);
+  assert.match(caddyTxt, /reverse_proxy\s+127\.0\.0\.1:8792\b/);
+  assert.ok(!caddyTxt.includes("127.0.0.1:8790"));
 });

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Online SQLite WAL Backup Schedule for GLOW Meta Assurance
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
