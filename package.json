@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node src/server.mjs",
     "verify:boundary": "node scripts/verify_public_boundary.mjs",
+    "smoke": "node ops/smoke_verify.mjs",
     "test": "node --test tests/host_e2e.test.mjs"
   },
   "dependencies": {},

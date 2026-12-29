@@ -41,9 +41,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for _ in $(seq 1 40); do
-  if curl -fsS "http://127.0.0.1:${CORE_PORT}/api/v1/health" >/dev/null 2>&1 || \
-     node -e "fetch('http://127.0.0.1:${CORE_PORT}/api/v1/health').then(r=>process.exit(r.status?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
+for _ in $(seq 1 50); do
+  if ! kill -0 "${CORE_PID}" 2>/dev/null; then
+    echo "ERROR: Private GMAF Core exited early (check ${GMAF_DATA_DIR}/core.log)" >&2
+    exit 1
+  fi
+  if node -e "fetch('http://127.0.0.1:${CORE_PORT}/api/v1/health').then(r=>process.exit(r.status?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
     break
   fi
   sleep 0.2
@@ -57,15 +60,19 @@ GLOW_HOST_BIND="127.0.0.1" \
   >"${GMAF_DATA_DIR}/host.log" 2>&1 &
 HOST_PID=$!
 
-for _ in $(seq 1 40); do
-  if node -e "fetch('http://127.0.0.1:${HOST_PORT}/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
+for _ in $(seq 1 50); do
+  if ! kill -0 "${HOST_PID}" 2>/dev/null; then
+    echo "ERROR: Public GLOW HOST exited early (port ${HOST_PORT} in use? check ${GMAF_DATA_DIR}/host.log)" >&2
+    exit 1
+  fi
+  if node -e "fetch('http://127.0.0.1:${HOST_PORT}/api/v1/health').then(r=>r.json()).then(j=>process.exit(j.host_service==='glow-meta-assurance-host'&&j.core_reachable===true?0:1)).catch(()=>process.exit(1))" 2>/dev/null; then
     break
   fi
   sleep 0.2
 done
 
-echo "[4/4] Staging smoke check PASS:"
-node -e "fetch('http://127.0.0.1:${HOST_PORT}/api/v1/health').then(r=>r.text()).then(t=>console.log(t))"
+echo "[4/4] Running strict post-deploy smoke verifier..."
+GLOW_SMOKE_URL="http://127.0.0.1:${HOST_PORT}" node "${HOST_ROOT}/ops/smoke_verify.mjs"
 echo "Staging UI: http://127.0.0.1:${HOST_PORT}/ (Ctrl+C to stop)"
 
 if [[ "${SMOKE_ONLY:-0}" == "1" ]]; then

@@ -1,0 +1,39 @@
+# Private GMAF Core API + Worker Pool systemd unit template.
+# Install on the PRIVATE application host (never exposed directly to public internet).
+# Enable lingering for the dedicated non-root service user so cgroup v2 user scopes work:
+#   sudo loginctl enable-linger glow-gmaf
+
+[Unit]
+Description=GLOW Meta Assurance Factory Private Core (Glow Code + AI Assurance)
+After=network-online.target user-runtime-dir@%U.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=glow-gmaf
+Group=glow-gmaf
+WorkingDirectory=/opt/glow-meta-assurance-factory
+EnvironmentFile=/etc/glow-gmaf/core.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -B -m gmaf.service.cli \
+  --gmaf-root /opt/glow-meta-assurance-factory \
+  --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
+  --host 127.0.0.1 \
+  --port 8788 \
+  --workers 3 \
+  --trust-config /etc/glow-gmaf/trust_config.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+LimitNOFILE=4096
+
+# Note: Keep user-namespace and user-systemd D-Bus access intact for the Core user
+# so every customer job runs inside kernel cgroup v2 + bubblewrap + prlimit isolation.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=glow-gmaf-core
+
+[Install]
+WantedBy=multi-user.target

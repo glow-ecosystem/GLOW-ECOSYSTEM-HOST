@@ -1,0 +1,42 @@
+# Public GLOW-META-ASSURANCE-HOST Gateway & Web UI systemd unit template (Node 24 stdlib).
+# Terminates HTTP on 127.0.0.1:8790 behind Caddy/Nginx TLS 1.3 reverse proxy.
+
+[Unit]
+Description=GLOW Meta Assurance Public HOST (Web UI + REST + MCP Gateway)
+After=network-online.target glow-meta-assurance-core.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=glow-host
+Group=glow-host
+WorkingDirectory=/opt/glow-meta-assurance-host
+EnvironmentFile=/etc/glow-gmaf/host.env
+Environment=GLOW_HOST_BIND=127.0.0.1
+Environment=GLOW_HOST_PORT=8790
+Environment=GLOW_HOST_COOKIE_SECURE=true
+Environment=GLOW_BILLING_ENABLED=false
+ExecStartPre=/usr/bin/node /opt/glow-meta-assurance-host/scripts/verify_public_boundary.mjs
+ExecStart=/usr/bin/node /opt/glow-meta-assurance-host/src/server.mjs
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+UMask=0027
+
+# Strict OS hardening for stateless public gateway
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/opt/glow-meta-assurance-host
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+TasksMax=64
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=glow-gmaf-host
+
+[Install]
+WantedBy=multi-user.target

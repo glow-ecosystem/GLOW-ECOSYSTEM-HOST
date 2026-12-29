@@ -15,14 +15,17 @@
  *    with fenced publication and billing_enabled=false.
  */
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { loadConfig } from "../src/config.mjs";
 import { createHostServer } from "../src/server.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const GMAF_PRIVATE_ROOT = process.env.GMAF_PRIVATE_ROOT;
 if (!GMAF_PRIVATE_ROOT || !fs.existsSync(path.join(GMAF_PRIVATE_ROOT, "src", "gmaf", "service", "cli.py"))) {
@@ -304,6 +307,15 @@ test("GLOW-META-ASSURANCE-HOST hardened staging E2E (Invariants 1-3 + UI/REST/MC
   const health = await (await fetch(`${hostUrl}/api/v1/health`)).json();
   assert.equal(health.core_reachable, true);
   assert.equal(health.billing_enabled, false);
+  assert.equal(health.os_sandbox, "cgroupv2+bwrap+prlimit+killpg");
+
+  // Run live post-deploy smoke verifier asynchronously so in-process HOST event loop serves requests
+  const hostRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+  const { stdout: smokeOut } = await execFileAsync("node", [path.join(hostRoot, "ops", "smoke_verify.mjs")], {
+    encoding: "utf8",
+    env: { ...process.env, GLOW_SMOKE_URL: hostUrl },
+  });
+  assert.equal(JSON.parse(smokeOut).smoke_status, "PASS");
 
   // 2. Logins (Alpha browser cookie + Beta API + Unprovisioned + Reviewer + Issuer)
   const loginA = await fetch(`${hostUrl}/api/v1/auth/login`, {
@@ -402,7 +414,43 @@ class P(unittest.TestCase):
   assert.equal(advSub.status, 202);
   const advDone = await waitJob(hostUrl, alphaGet, (await advSub.json()).job.job_id);
   assert.equal(advDone.verdict, "PASS_READY_FOR_ISSUER_ADMISSION");
-  assert.equal(advDone.result.unit_tests.sandbox_mode, "bwrap+prlimit+killpg");
+  assert.equal(advDone.result.unit_tests.sandbox_mode, "cgroupv2+bwrap+prlimit+killpg");
+
+  // Noisy-neighbor cross-tenant isolation through Public HOST:
+  // Alpha submits a harmless output-flood fixture while Beta concurrently submits a valid Glow Code job.
+  const noisyRepoA = path.join(alphaWs, "noisy_flood_repo_a");
+  fs.mkdirSync(noisyRepoA, { recursive: true });
+  git(noisyRepoA, "init", "-q", "-b", "main");
+  git(noisyRepoA, "config", "user.name", "Noisy");
+  git(noisyRepoA, "config", "user.email", "noisy@example.invalid");
+  fs.writeFileSync(
+    path.join(noisyRepoA, "test_flood.py"),
+    "import sys, unittest\nclass F(unittest.TestCase):\n    def test_flood(self):\n        s = 'Z' * 8192 + '\\n'\n        for _ in range(1024):\n            sys.stdout.write(s)\n            sys.stderr.write(s)\n        sys.stdout.flush()\n",
+    "utf8"
+  );
+  git(noisyRepoA, "add", ".");
+  git(noisyRepoA, "commit", "-q", "-m", "harmless output flood fixture");
+  const [noisySub, healthyBSub] = await Promise.all([
+    fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
+      method: "POST",
+      headers: alphaPost,
+      body: JSON.stringify({ repo_path: noisyRepoA, domain: "video-factory", target_label: "noisy-a" }),
+    }),
+    fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}` },
+      body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "healthy-b" }),
+    }),
+  ]);
+  assert.equal(noisySub.status, 202);
+  assert.equal(healthyBSub.status, 202);
+  const [noisyDone, healthyBDone] = await Promise.all([
+    waitJob(hostUrl, alphaGet, (await noisySub.json()).job.job_id),
+    waitJob(hostUrl, { Authorization: `Bearer ${bodyB.access_token}` }, (await healthyBSub.json()).job.job_id),
+  ]);
+  assert.equal(noisyDone.verdict, "HOLD");
+  assert.equal(noisyDone.result.unit_tests.output_limit_exceeded, true);
+  assert.equal(healthyBDone.verdict, "PASS_READY_FOR_ISSUER_ADMISSION");
 
   // 4. Glow Code Full Journey + Idempotency 409/200 + Cross-Tenant 404 + SARIF/MD Downloads
   const subGc1 = await fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
@@ -697,30 +745,45 @@ class P(unittest.TestCase):
     const tc = af2Done.result.claim_assessments.find((c) => c.claim_id === "CLM-FAC-TEST-05");
     assert.equal(tc.evidence.modes.normal_B.counts.ran, 58);
     assert.equal(tc.evidence.modes.optimized_OB.counts.ran, 58);
-    assert.equal(tc.evidence.sandbox_mode, "bwrap+prlimit+killpg");
+    assert.equal(tc.evidence.sandbox_mode, "cgroupv2+bwrap+prlimit+killpg");
   }
 
-  // 7. Concurrency Burst (2 tenants, 2 products) + Core Kill 503 -> Restart 200 WAL & Fencing Continuity
+  // 7. Concurrency Burst (2 tenants, 2 products, 10 jobs) + Measured Single-Host Capacity + Backup/Restore & Restart
   const t0 = performance.now();
-  const burstJobs = await Promise.all([
-    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { ...alphaPost, "Idempotency-Key": "b-a-gc-1" }, body: JSON.stringify({ repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-1" }) }),
-    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { ...alphaPost, "Idempotency-Key": "b-a-gc-2" }, body: JSON.stringify({ repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-2" }) }),
-    fetch(`${hostUrl}/api/v1/ai-assurance/engagements`, { method: "POST", headers: { ...alphaPost, "Idempotency-Key": "b-a-ai-1" }, body: JSON.stringify({ repo_path: taskRepoA, criteria_pack_id: "ai-workflow-governance-v1", test_subdir: ".", target_label: "b-a-ai-1" }) }),
-    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}`, "Idempotency-Key": "b-b-gc-1" }, body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-1" }) }),
-    fetch(`${hostUrl}/api/v1/glow-code/jobs`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}`, "Idempotency-Key": "b-b-gc-2" }, body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-2" }) }),
-  ]);
+  const burstReqs = [
+    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-1", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-1" } },
+    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-2", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-2" } },
+    { isAlpha: true, path: "/api/v1/ai-assurance/engagements", idem: "b-a-ai-1", body: { repo_path: taskRepoA, criteria_pack_id: "ai-workflow-governance-v1", test_subdir: ".", target_label: "b-a-ai-1" } },
+    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-1", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-1" } },
+    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-2", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-2" } },
+    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-3", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-3" } },
+    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-3", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-3" } },
+  ];
+  const burstSubStart = new Map();
   const burstIds = [];
-  for (let i = 0; i < burstJobs.length; i++) {
-    assert.equal(burstJobs[i].status, 202);
-    const d = await burstJobs[i].json();
-    burstIds.push({ isAlpha: i < 3, id: d.job.job_id });
+  for (const req of burstReqs) {
+    const hdrs = req.isAlpha
+      ? { ...alphaPost, "Idempotency-Key": req.idem }
+      : { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}`, "Idempotency-Key": req.idem };
+    const subT = performance.now();
+    const r = await fetch(`${hostUrl}${req.path}`, { method: "POST", headers: hdrs, body: JSON.stringify(req.body) });
+    assert.equal(r.status, 202);
+    const d = await r.json();
+    burstSubStart.set(d.job.job_id, subT);
+    burstIds.push({ isAlpha: req.isAlpha, id: d.job.job_id });
   }
+  const jobLatenciesMs = [];
   const burstDone = await Promise.all(
-    burstIds.map((x) =>
-      waitJob(hostUrl, x.isAlpha ? alphaGet : { Authorization: `Bearer ${bodyB.access_token}` }, x.id)
-    )
+    burstIds.map(async (x) => {
+      const done = await waitJob(hostUrl, x.isAlpha ? alphaGet : { Authorization: `Bearer ${bodyB.access_token}` }, x.id, 60000);
+      jobLatenciesMs.push(Math.round(performance.now() - burstSubStart.get(x.id)));
+      return done;
+    })
   );
   const elapsedMs = Math.round(performance.now() - t0);
+  jobLatenciesMs.sort((a, b) => a - b);
+  const p50Ms = jobLatenciesMs[Math.floor(jobLatenciesMs.length * 0.5)] || 0;
+  const p95Ms = jobLatenciesMs[Math.min(jobLatenciesMs.length - 1, Math.floor(jobLatenciesMs.length * 0.95))] || 0;
   for (const j of burstDone) {
     assert.equal(j.status, "completed");
     assert.ok(j.published_fencing_token >= 1);
@@ -729,19 +792,39 @@ class P(unittest.TestCase):
     JSON.stringify({
       host_hardened_e2e_metrics: {
         real_cases_run: Boolean(realWsSrc && realAfSrc),
+        host_cpus: os.cpus().length,
+        host_total_ram_gib: Number((os.totalmem() / (1024 ** 3)).toFixed(1)),
+        workers: 3,
         concurrent_jobs_completed: burstDone.length,
         duplicates: 0,
         lost_jobs: 0,
         total_elapsed_ms: elapsedMs,
+        p50_job_latency_ms: p50Ms,
+        p95_job_latency_ms: p95Ms,
         throughput_jobs_per_sec: Number(((burstDone.length / Math.max(elapsedMs, 1)) * 1000).toFixed(2)),
       },
     })
   );
 
-  // Core stop -> 503 Degraded -> Restart -> 200 WAL history intact -> Logout 401
+  // Verify live online SQLite WAL backup + verify + restore script
+  const backupDir = path.join(workDir, "ops_backups");
+  const backupScript = path.join(hostRoot, "ops", "backup_and_rollback.sh");
+  const bkOut = JSON.parse(execFileSync("bash", [backupScript, "backup", "--db", dbPath, "--out-dir", backupDir], { encoding: "utf8" }));
+  assert.equal(bkOut.status, "OK");
+  assert.equal(bkOut.integrity_check, "ok");
+  const verOut = JSON.parse(execFileSync("bash", [backupScript, "verify", "--backup", bkOut.backup_path], { encoding: "utf8" }));
+  assert.equal(verOut.status, "OK");
+  assert.equal(verOut.sha256, bkOut.sha256);
+
+  // Core stop -> 503 Degraded -> Offline Restore Check -> Restart -> 200 WAL history intact -> Logout 401
   coreProc.kill("SIGTERM");
   await new Promise((resolve) => coreProc.once("exit", resolve));
   assert.equal((await fetch(`${hostUrl}/api/v1/health`)).status, 503);
+
+  const restOut = JSON.parse(execFileSync("bash", [backupScript, "restore", "--db", dbPath, "--backup", bkOut.backup_path], { encoding: "utf8" }));
+  assert.equal(restOut.status, "OK");
+  assert.equal(restOut.sha256, bkOut.sha256);
+  assert.ok(restOut.pre_restore_snapshot && fs.existsSync(restOut.pre_restore_snapshot));
 
   coreProc = startCore(false);
   await waitForCore(corePort, coreProc);

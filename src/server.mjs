@@ -247,6 +247,7 @@ export function createHostServer(config) {
           billing_enabled: false,
           products: core.json.products || ["glow_code", "ai_assurance"],
           ai_provider_mode: core.json.ai_provider?.mode || "LOCAL_OFFLINE_ONLY",
+          os_sandbox: core.json.os_sandbox || null,
           criteria_packs: core.json.criteria_packs || [],
         });
       }
