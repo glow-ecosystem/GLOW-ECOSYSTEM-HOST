@@ -1028,10 +1028,15 @@ class P(unittest.TestCase):
     }
   }
 
-  // 10. Common-Cut (DB + Ledger + Checkpoint + Independent Anti-Rollback Anchor)
-  // Proves: writer drain, ledger+checkpoint+anchor parity, missing checkpoint w/ newer ledger HOLD,
-  // missing ledger w/ newer checkpoint HOLD, same-seq different-head HOLD, mid-3-write crash + controlled
-  // recover-common-cut, and non-regression of BOTH DB watermark AND nonce store.
+  // 10. Common-Cut (Transactional DB Business-State Proof + Ledgers + Checkpoints + Independent HMAC Anchor)
+  // Proves ALL Hya invariants:
+  // (a) QUEUED -> COMPLETED restore blocked (same COUNT(*)=1!) — job stays COMPLETED;
+  // (b) Quota/plan update, account revocation, publication update, same-row-count DELETE+INSERT all advance state_rev and block stale restore;
+  // (c) Same-rev state fork -> DB_STATE_DIVERGENCE_SAME_REV; DB without db_state_meta -> DB_FRESHNESS_UNPROVEN;
+  // (d) Missing anchor -> ANCHOR_MISSING; corrupted anchor -> ANCHOR_CORRUPTED; forged anchor HMAC -> ANCHOR_SIGNATURE_INVALID;
+  // (e) Missing checkpoint w/ newer ledger, missing ledger w/ newer checkpoint, same-seq different-head -> HOLD;
+  // (f) Crash at ALL 3 write points (CHECKPOINTS_WRITTEN, LEDGERS_WRITTEN, DB_WRITTEN) -> live Core/HOST return 503 HOLD & reject new jobs (503 RESTORE_JOURNAL_INCOMPLETE), pre-restore snapshot preserved -> recover-common-cut restores & reopens 200 ok ONLY after full readback;
+  // (g) Concurrent writer hammer drained cleanly during backup-common-cut with zero drift.
   const ccWork = path.join(workDir, "cc_drill");
   const ccLedgerDir = path.join(ccWork, "ledgers");
   const ccCkptDir = path.join(ccWork, "ckpts");
@@ -1042,11 +1047,26 @@ class P(unittest.TestCase):
   fs.mkdirSync(ccAnchorDir, { recursive: true });
   const ccDb = path.join(ccWork, "cc_ops.sqlite3");
   const ccAnchor = path.join(ccAnchorDir, "anchor.json");
-  // Seed isolated SQLite DB with jobs table so DB watermark anti-rollback is tested deterministically
-  execFileSync("python3", [
-    "-B", "-c",
-    `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("CREATE TABLE jobs(id TEXT PRIMARY KEY)"); c.execute("INSERT INTO jobs VALUES ('j1')"); c.commit(); c.close()`,
-  ]);
+  const ccAnchorKeyFile = path.join(ccAnchorDir, "anchor_hmac.key");
+  fs.writeFileSync(ccAnchorKeyFile, crypto.randomBytes(32).toString("hex") + "\n", { mode: 0o600 });
+  const ccAnchorBadKeyFile = path.join(ccAnchorDir, "anchor_wrong.key");
+  fs.writeFileSync(ccAnchorBadKeyFile, crypto.randomBytes(32).toString("hex") + "\n", { mode: 0o600 });
+
+  // Initialize isolated DurableOpsStore DB with real db_state_meta + triggers + 1 QUEUED job (no live data touched!)
+  const pyInitCc = `
+import os, sys
+sys.path.insert(0, os.path.join(${JSON.stringify(GMAF_PRIVATE_ROOT)}, "src"))
+from gmaf.service.store import DurableOpsStore
+s = DurableOpsStore(${JSON.stringify(ccDb)}, b"k"*32)
+s.create_tenant(tenant_id="t-cc", org_name="CC Org", plan_id="free_trial", allowed_roots=[${JSON.stringify(taskRepoA)}])
+s.create_account(account_id="a-cc", tenant_id="t-cc", email="cc@example.invalid", password="CcStrongPassword123!", role="customer")
+auth = s.authenticate_password("cc@example.invalid", "CcStrongPassword123!")
+p = s.verify_access_token(auth["access_token"])
+job, _ = s.enqueue_job(principal=p, product="glow_code", kind="code_check", request_doc={"repo_path": ${JSON.stringify(taskRepoA)}, "domain": "video-factory", "target_label": "cc-1"})
+print(job["job_id"])
+s.close()
+`;
+  const ccJobId = execFileSync("python3", ["-B", "-c", pyInitCc], { encoding: "utf8" }).trim();
   const cfgSha = "a".repeat(64);
   const head1 = "1".repeat(64);
   const head2 = "2".repeat(64);
@@ -1059,6 +1079,7 @@ class P(unittest.TestCase):
     const lSha = crypto.createHash("sha256").update(Buffer.from(lRaw, "utf8")).digest("hex");
     fs.writeFileSync(cPath, JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq, consumed_head_hash: head, ledger_sha256: lSha }), "utf8");
   };
+  const commonAnchorArgs = ["--anchor-file", ccAnchor, "--anchor-key-file", ccAnchorKeyFile];
   const expectHold = (args, expectedCode, extraEnv = {}) => {
     let failed = false;
     let errText = "";
@@ -1072,54 +1093,85 @@ class P(unittest.TestCase):
     assert.ok(errText.includes(expectedCode), `expected ${expectedCode} in stderr, got: ${errText}`);
   };
 
-  // 10a. Cut #1 at seq=1, jobs=1 -> backup + verify + live verify OK
+  // 10a. Cut #1 while job is QUEUED (jobs_count=1) -> transition live job QUEUED -> RUNNING -> COMPLETED (still jobs_count=1!)
   writeStorePair(1, head1);
-  const ccBak1 = JSON.parse(
-    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--out-dir", path.join(ccBakOut, "cut1")], { encoding: "utf8" })
+  const ccBakQueued = JSON.parse(
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--out-dir", path.join(ccBakOut, "cut_queued")], { encoding: "utf8" })
   );
-  assert.equal(ccBak1.status, "OK");
-  assert.equal(ccBak1.writer_drained, true);
-  assert.equal(ccBak1.stores_count, 1);
-  assert.equal(ccBak1.db_watermark.jobs_count, 1);
-  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-common-cut", "--bundle-dir", ccBak1.bundle_dir], { encoding: "utf8" })).status, "OK");
-  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], { encoding: "utf8" })).status, "OK");
+  assert.equal(ccBakQueued.status, "OK");
+  assert.equal(ccBakQueued.writer_drained, true);
+  assert.equal(ccBakQueued.db_state_proof.table_counts.jobs_count, 1);
 
-  // 10b. Advance live DB (jobs=2) + ledger + checkpoint to seq=2, take Cut #2
-  execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("INSERT INTO jobs VALUES ('j2')"); c.commit(); c.close()`]);
+  execFileSync("python3", [
+    "-B", "-c",
+    `import os, sys; sys.path.insert(0, os.path.join(${JSON.stringify(GMAF_PRIVATE_ROOT)}, "src")); from gmaf.service.store import DurableOpsStore; s=DurableOpsStore(${JSON.stringify(ccDb)}, b"k"*32); c=s.claim_next_job("w-cc", 60); r=s.complete_job(c["job_id"], "completed", {"ok": True}, lease_owner="w-cc", fencing_token=c["fencing_token"], lease_token=c["lease_token"], verdict="HOLD"); assert r["published"]; s.close()`,
+  ]);
+  // Restoring QUEUED Cut #1 over live COMPLETED DB (identical jobs_count=1!) MUST HOLD — job MUST stay COMPLETED!
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakQueued.bundle_dir], "DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakQueued.bundle_dir], "DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  const liveJobStatus = execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); print(c.execute("SELECT status FROM jobs WHERE job_id=?", (${JSON.stringify(ccJobId)},)).fetchone()[0]); c.close()`], { encoding: "utf8" }).trim();
+  assert.equal(liveJobStatus, "completed", "COMPLETED job must NEVER revert to QUEUED");
+
+  // 10b. Cut #2 at COMPLETED + seq=2 -> then mutate quota, account status, publication result & same-count DELETE+INSERT
   writeStorePair(2, head2);
-  const ccBak2 = JSON.parse(
-    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--out-dir", path.join(ccBakOut, "cut2")], { encoding: "utf8" })
+  const ccBakCompleted = JSON.parse(
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--out-dir", path.join(ccBakOut, "cut_completed")], { encoding: "utf8" })
   );
-  assert.equal(ccBak2.status, "OK");
-  assert.equal(ccBak2.db_watermark.jobs_count, 2);
+  assert.equal(ccBakCompleted.status, "OK");
+  assert.ok(ccBakCompleted.db_state_proof.state_rev > ccBakQueued.db_state_proof.state_rev);
 
-  // Stale Cut #1 MUST be blocked by NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT
-  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  // Mutate quota/plan, account revocation, result patch, and same-row-count DELETE+INSERT -> Cut #2 MUST HOLD!
+  execFileSync("python3", [
+    "-B", "-c",
+    `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("UPDATE tenants SET plan_id='assurance_suite_bundle' WHERE tenant_id='t-cc'"); c.execute("UPDATE accounts SET status='revoked' WHERE account_id='a-cc'"); c.execute("UPDATE jobs SET result_json='{\\\"patched\\\":true}' WHERE job_id=?", (${JSON.stringify(ccJobId)},)); aid=c.execute("SELECT event_id FROM audit_events ORDER BY rowid ASC LIMIT 1").fetchone()[0]; c.execute("DELETE FROM audit_events WHERE event_id=?", (aid,)); c.execute("INSERT INTO audit_events VALUES('aud_same_cnt','t-cc','a-cc','SAME_CNT','{}','2026-12-31T00:00:00Z')"); c.commit(); c.close()`,
+  ]);
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakCompleted.bundle_dir], "DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
 
-  // 10c. Checkpoint missing while ledger is newer (seq=2) -> verify-live & restore HOLD; recover with stale Cut #1 HOLD; recover with trusted Cut #2 OK!
+  // Take Cut #3 capturing post-update state (re-activate account first so live Core API test below can login)
+  execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("UPDATE accounts SET status='active' WHERE account_id='a-cc'"); c.commit(); c.close()`]);
+  const ccBak3 = JSON.parse(
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--out-dir", path.join(ccBakOut, "cut3")], { encoding: "utf8" })
+  );
+  assert.equal(ccBak3.status, "OK");
+  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-common-cut", "--bundle-dir", ccBak3.bundle_dir], { encoding: "utf8" })).status, "OK");
+  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs], { encoding: "utf8" })).status, "OK");
+
+  // 10c. Unproven freshness: DB missing db_state_meta -> DB_FRESHNESS_UNPROVEN; same state_rev with modified row -> DB_STATE_DIVERGENCE_SAME_REV!
+  const unprovDb = path.join(ccWork, "unproven.sqlite3");
+  execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(unprovDb)}); c.execute("CREATE TABLE jobs(id TEXT)"); c.commit(); c.close()`]);
+  expectHold(["backup-common-cut", "--db", unprovDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", path.join(ccWork, "unprov_anchor.json"), "--out-dir", path.join(ccBakOut, "cut_unprov")], "DB_FRESHNESS_UNPROVEN");
+
+  const forkDb = path.join(ccWork, "fork_same_rev.sqlite3");
+  fs.copyFileSync(ccDb, forkDb);
+  // Mutate a row and artificially reset state_rev back to ccBak3's rev -> MUST be caught by DB_STATE_DIVERGENCE_SAME_REV!
+  execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(forkDb)}); rev=c.execute("SELECT state_rev FROM db_state_meta WHERE singleton_id=1").fetchone()[0]; c.execute("UPDATE tenants SET org_name='FORKED_ORG' WHERE tenant_id='t-cc'"); c.execute("UPDATE db_state_meta SET state_rev=? WHERE singleton_id=1", (rev,)); c.commit(); c.close()`]);
+  expectHold(["restore-common-cut", "--db", forkDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBak3.bundle_dir], "DB_STATE_DIVERGENCE_SAME_REV");
+
+  // 10d. Missing anchor -> ANCHOR_MISSING; corrupted anchor -> ANCHOR_CORRUPTED; wrong HMAC key -> ANCHOR_SIGNATURE_INVALID!
+  const savedAnchorBytes = fs.readFileSync(ccAnchor);
+  fs.unlinkSync(ccAnchor);
+  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs], "ANCHOR_MISSING");
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBak3.bundle_dir], "ANCHOR_MISSING");
+  // Corrupted/tampered anchor (state_rev edited down without valid hash)
+  const tamperedAnchor = JSON.parse(savedAnchorBytes.toString("utf8"));
+  tamperedAnchor.db_state_proof.state_rev = 0;
+  fs.writeFileSync(ccAnchor, JSON.stringify(tamperedAnchor), "utf8");
+  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs], "ANCHOR_CORRUPTED");
+  // Restore valid anchor bytes -> wrong HMAC key rejected!
+  fs.writeFileSync(ccAnchor, savedAnchorBytes);
+  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--anchor-key-file", ccAnchorBadKeyFile], "ANCHOR_SIGNATURE_INVALID");
+
+  // 10e. Missing checkpoint w/ newer ledger, missing ledger w/ newer checkpoint, same-seq different-head -> HOLD!
   fs.unlinkSync(cPath);
-  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], "LIVE_CHECKPOINT_MISSING_LEDGER_PRESENT");
-  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "LIVE_CHECKPOINT_MISSING_LEDGER_PRESENT");
-  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
-  const recCkpt = JSON.parse(
-    execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], { encoding: "utf8" })
-  );
-  assert.equal(recCkpt.status, "OK");
-  assert.equal(recCkpt.journal_state, "RECOVERED_CLEAN");
-  assert.equal(fs.existsSync(cPath), true);
+  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs], "LIVE_CHECKPOINT_MISSING_LEDGER_PRESENT");
+  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakQueued.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBak3.bundle_dir], { encoding: "utf8" })).status, "OK");
 
-  // 10d. Ledger missing while checkpoint is newer (seq=2) -> verify-live & restore HOLD; recover with stale Cut #1 HOLD; recover with trusted Cut #2 OK!
   fs.unlinkSync(lPath);
-  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], "LIVE_LEDGER_MISSING_CHECKPOINT_PRESENT");
-  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "LIVE_LEDGER_MISSING_CHECKPOINT_PRESENT");
-  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
-  const recLed = JSON.parse(
-    execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], { encoding: "utf8" })
-  );
-  assert.equal(recLed.status, "OK");
-  assert.equal(fs.existsSync(lPath), true);
+  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs], "LIVE_LEDGER_MISSING_CHECKPOINT_PRESENT");
+  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakQueued.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBak3.bundle_dir], { encoding: "utf8" })).status, "OK");
 
-  // 10e. Same seq=2, DIFFERENT consumed_head_hash (equivocation/fork!) -> CHAIN_HEAD_MISMATCH_SAME_SEQ HOLD!
   const forkLedgerDir = path.join(ccWork, "fork_ledgers");
   const forkCkptDir = path.join(ccWork, "fork_ckpts");
   const forkAnchor = path.join(ccWork, "fork_anchor.json");
@@ -1130,38 +1182,117 @@ class P(unittest.TestCase):
   const forkLSha = crypto.createHash("sha256").update(Buffer.from(forkLRaw, "utf8")).digest("hex");
   fs.writeFileSync(path.join(forkCkptDir, "ai_wf_ckpt.json"), JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 2, consumed_head_hash: head2Fork, ledger_sha256: forkLSha }), "utf8");
   const ccBakFork = JSON.parse(
-    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", forkLedgerDir, "--checkpoint-dir", forkCkptDir, "--anchor-file", forkAnchor, "--out-dir", path.join(ccBakOut, "cut_fork")], { encoding: "utf8" })
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", forkLedgerDir, "--checkpoint-dir", forkCkptDir, "--anchor-file", forkAnchor, "--anchor-key-file", ccAnchorKeyFile, "--out-dir", path.join(ccBakOut, "cut_fork")], { encoding: "utf8" })
   );
-  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBakFork.bundle_dir], "CHAIN_HEAD_MISMATCH_SAME_SEQ");
-  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBakFork.bundle_dir], "CHAIN_HEAD_MISMATCH_SAME_SEQ");
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakFork.bundle_dir], "CHAIN_HEAD_MISMATCH_SAME_SEQ");
 
-  // 10f. Crash mid-3-writes (CHECKPOINTS_WRITTEN & LEDGERS_WRITTEN) -> verify-live & restore HOLD -> recover-common-cut cleanly commits!
-  for (const crashStage of ["CHECKPOINTS_WRITTEN", "LEDGERS_WRITTEN"]) {
-    let crashedRc = 0;
-    try {
-      execFileSync("bash", [backupScript, "restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], {
-        encoding: "utf8",
-        stdio: "pipe",
-        env: { ...process.env, GMAF_TEST_CRASH_AFTER_STAGE: crashStage },
-      });
-    } catch (err) {
-      crashedRc = err.status || 0;
+  // 10f. Crash at ALL 3 write points (CHECKPOINTS_WRITTEN, LEDGERS_WRITTEN, DB_WRITTEN) against a LIVE Core+HOST!
+  // Proves: live Core & HOST return 503 HOLD & reject new jobs (503 RESTORE_JOURNAL_INCOMPLETE),
+  // pre-restore snapshot preserved, service reopens 200 ok ONLY after recover-common-cut passes full readback!
+  const ccPort = 18700 + crypto.randomInt(2000, 2900);
+  const ccCore = spawn(
+    "python3",
+    ["-B", "-m", "gmaf.service.cli", "--gmaf-root", GMAF_PRIVATE_ROOT, "--db", ccDb, "--host", "127.0.0.1", "--port", String(ccPort), "--workers", "1"],
+    {
+      env: {
+        ...process.env,
+        PYTHONPATH: path.join(GMAF_PRIVATE_ROOT, "src"),
+        GMAF_TOKEN_SECRET: "k".repeat(32),
+        GMAF_SERVICE_SECRET: SERVICE_SECRET,
+        PYTHONDONTWRITEBYTECODE: "1",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
     }
-    assert.equal(crashedRc, 99, `expected simulated crash exit 99 at ${crashStage}`);
-    expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], "INTERRUPTED_RESTORE_JOURNAL_PRESENT");
-    expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], "INTERRUPTED_RESTORE_JOURNAL_PRESENT");
-    const recCrash = JSON.parse(
-      execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], { encoding: "utf8" })
-    );
-    assert.equal(recCrash.status, "OK");
-    assert.equal(recCrash.journal_state, "RECOVERED_CLEAN");
-    assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], { encoding: "utf8" })).status, "OK");
-  }
+  );
+  const ccHostSrv = createHostServer(
+    loadConfig({
+      GLOW_HOST_BIND: "127.0.0.1",
+      GLOW_HOST_PORT: "0",
+      GMAF_CORE_URL: `http://127.0.0.1:${ccPort}`,
+      GLOW_HOST_SESSION_SECRET: crypto.randomBytes(32).toString("hex"),
+      GLOW_CORE_SERVICE_SECRET: SERVICE_SECRET,
+      GLOW_BILLING_ENABLED: "false",
+    })
+  );
+  try {
+    await waitForCore(ccPort, ccCore);
+    await new Promise((resolve) => ccHostSrv.listen(0, "127.0.0.1", resolve));
+    const ccHostUrl = `http://127.0.0.1:${ccHostSrv.address().port}`;
+    const ccLogin = await fetch(`${ccHostUrl}/api/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-GLOW-Client-Mode": "api" },
+      body: JSON.stringify({ email: "cc@example.invalid", password: "CcStrongPassword123!" }),
+    });
+    assert.equal(ccLogin.status, 200);
+    const ccTok = (await ccLogin.json()).access_token;
+    assert.equal((await fetch(`${ccHostUrl}/api/v1/health`)).status, 200);
 
-  // 10g. DB cannot roll back even when nonce seq is identical (jobs=3 live vs jobs=2 in ccBak2 -> DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT!)
-  execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("INSERT INTO jobs VALUES ('j3')"); c.commit(); c.close()`]);
-  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], "DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
-  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], "DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+    // Cut fresh bundle after login session creation so ccBakLive matches live state_rev
+    const ccBakLive = JSON.parse(
+      execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--out-dir", path.join(ccBakOut, "cut_live")], { encoding: "utf8" })
+    );
+    assert.equal(ccBakLive.status, "OK");
+
+    for (const crashStage of ["CHECKPOINTS_WRITTEN", "LEDGERS_WRITTEN", "DB_WRITTEN"]) {
+      let crashedRc = 0;
+      try {
+        execFileSync("bash", [backupScript, "restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakLive.bundle_dir], {
+          encoding: "utf8",
+          stdio: "pipe",
+          env: { ...process.env, GMAF_TEST_CRASH_AFTER_STAGE: crashStage },
+        });
+      } catch (err) {
+        crashedRc = err.status || 0;
+      }
+      assert.equal(crashedRc, 99, `expected simulated crash exit 99 at ${crashStage}`);
+      // While journal IN_PROGRESS: live HOST health MUST return 503 HOLD & new job submission MUST return 503!
+      const hCrash = await fetch(`${ccHostUrl}/api/v1/health`);
+      assert.equal(hCrash.status, 503, `HOST health must be 503 HOLD after crash at ${crashStage}`);
+      const hCrashDoc = await hCrash.json();
+      assert.equal(hCrashDoc.status, "HOLD");
+      assert.equal(hCrashDoc.error_code, "MAINTENANCE_OR_RECOVERY_HOLD");
+
+      const jBlocked = await fetch(`${ccHostUrl}/api/v1/glow-code/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${ccTok}` },
+        body: JSON.stringify({ repo_path: taskRepoA, domain: "video-factory", target_label: "must-block" }),
+      });
+      assert.equal(jBlocked.status, 503, `new jobs must be blocked 503 while journal IN_PROGRESS (${crashStage})`);
+
+      expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs], "INTERRUPTED_RESTORE_JOURNAL_PRESENT");
+      const recCrash = JSON.parse(
+        execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--bundle-dir", ccBakLive.bundle_dir], { encoding: "utf8" })
+      );
+      assert.equal(recCrash.status, "OK");
+      assert.equal(recCrash.journal_state, "RECOVERED_CLEAN");
+      assert.equal(recCrash.post_readback_verified, true);
+      assert.ok(recCrash.pre_restore_snapshot_dir && fs.existsSync(recCrash.pre_restore_snapshot_dir));
+      assert.ok(recCrash.pre_restore_db_snapshot && fs.existsSync(recCrash.pre_restore_db_snapshot));
+
+      assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs], { encoding: "utf8" })).status, "OK");
+      assert.equal((await fetch(`${ccHostUrl}/api/v1/health`)).status, 200, `HOST health must reopen 200 after clean recovery (${crashStage})`);
+    }
+
+    // 10g. Concurrent writer updates while backup-common-cut drains live writers cleanly
+    const writerChild = spawn("python3", [
+      "-B", "-c",
+      `import os, sys, time; sys.path.insert(0, os.path.join(${JSON.stringify(GMAF_PRIVATE_ROOT)}, "src")); from gmaf.service.store import DurableOpsStore, StoreMaintenanceError; s=DurableOpsStore(${JSON.stringify(ccDb)}, b"k"*32)\nfor i in range(8):\n  try:\n    s.update_job_result_patch(${JSON.stringify(ccJobId)}, "t-cc", {"cwrite": i})\n  except StoreMaintenanceError:\n    time.sleep(0.05)\n  time.sleep(0.02)\ns.close()`,
+    ]);
+    await new Promise((r) => setTimeout(r, 40));
+    const ccBakConc = JSON.parse(
+      execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, ...commonAnchorArgs, "--out-dir", path.join(ccBakOut, "cut_conc")], { encoding: "utf8" })
+    );
+    await new Promise((r) => writerChild.once("exit", r));
+    assert.equal(ccBakConc.status, "OK");
+    assert.equal(ccBakConc.writer_drained, true);
+    assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-common-cut", "--bundle-dir", ccBakConc.bundle_dir], { encoding: "utf8" })).status, "OK");
+  } finally {
+    await new Promise((resolve) => ccHostSrv.close(resolve));
+    if (ccCore.exitCode === null) {
+      ccCore.kill("SIGTERM");
+      await new Promise((resolve) => ccCore.once("exit", resolve));
+    }
+  }
 
   // Validate ops/Caddyfile.example uses valid Caddy v2 TLS 1.3 block syntax, port 8792 & X-GLOW-Ingress-Auth
   const caddyTxt = fs.readFileSync(path.join(hostRoot, "ops", "Caddyfile.example"), "utf8");

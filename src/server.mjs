@@ -317,14 +317,20 @@ export function createHostServer(config) {
         const core = await proxy.forward({ method: "GET", pathWithQuery: "/api/v1/health" });
         const coreResponded = Boolean(core.json && core.json.service === "gmaf-private-core");
         const sandboxReady = Boolean(core.ok && core.json && core.json.sandbox_ready === true);
-        if (!core.ok || !sandboxReady) {
+        const maintBlocked = Boolean(core.json && core.json.maintenance_blocked === true);
+        if (!core.ok || !sandboxReady || maintBlocked) {
           return sendJson(res, 503, {
             status: coreResponded ? "HOLD" : "degraded",
             host_service: "glow-meta-assurance-host",
             core_reachable: coreResponded,
-            sandbox_ready: false,
+            sandbox_ready: Boolean(coreResponded && core.json.sandbox_ready === true),
+            maintenance_blocked: maintBlocked,
             billing_enabled: false,
-            error_code: coreResponded ? "SANDBOX_UNAVAILABLE" : "CORE_UNAVAILABLE",
+            error_code: !coreResponded
+              ? "CORE_UNAVAILABLE"
+              : maintBlocked
+              ? "MAINTENANCE_OR_RECOVERY_HOLD"
+              : "SANDBOX_UNAVAILABLE",
           });
         }
         return sendJson(res, 200, {
