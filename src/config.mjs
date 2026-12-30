@@ -54,6 +54,34 @@ export function loadConfig(env = process.env) {
     1,
     Math.min(600, Number.parseInt(String(env.GLOW_HOST_HEALTH_RPM || "30"), 10) || 30)
   );
+  const authRateLimitPerMin = Math.max(
+    1,
+    Math.min(600, Number.parseInt(String(env.GLOW_HOST_AUTH_RPM || "20"), 10) || 20)
+  );
+  const jobRateLimitPerMin = Math.max(
+    1,
+    Math.min(600, Number.parseInt(String(env.GLOW_HOST_JOB_RPM || "30"), 10) || 30)
+  );
+
+  // Authenticated ingress proxy trust (FAIL-CLOSED DEFAULT-DENY: trusts ZERO client IP headers by default!)
+  const trustedProxiesRaw = String(env.GLOW_HOST_TRUSTED_PROXIES || "").trim();
+  const trustedProxies = new Set(
+    trustedProxiesRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+  const ingressProxySecret = String(env.GLOW_HOST_INGRESS_PROXY_SECRET || "");
+  if (ingressProxySecret && (ingressProxySecret.length < MIN_SECRET_LEN || ingressProxySecret.includes("REPLACE_WITH"))) {
+    throw new Error("SECURITY_CONFIG_ERROR: GLOW_HOST_INGRESS_PROXY_SECRET must be at least 32 random chars when set");
+  }
+  const trustedClientIpHeader = String(env.GLOW_HOST_TRUSTED_CLIENT_IP_HEADER || "cf-connecting-ip")
+    .trim()
+    .toLowerCase();
+  if (trustedClientIpHeader !== "cf-connecting-ip" && trustedClientIpHeader !== "x-real-ip") {
+    throw new Error("INVALID_CONFIG: GLOW_HOST_TRUSTED_CLIENT_IP_HEADER must be cf-connecting-ip or x-real-ip");
+  }
+
   const cookieSecure = String(env.GLOW_HOST_COOKIE_SECURE || "false").toLowerCase() === "true";
 
   const tlsCertPath = String(env.GLOW_HOST_TLS_CERT || "").trim();
@@ -78,6 +106,11 @@ export function loadConfig(env = process.env) {
     billingEnabled: false,
     timeoutMs,
     healthRateLimitPerMin,
+    authRateLimitPerMin,
+    jobRateLimitPerMin,
+    trustedProxies,
+    ingressProxySecret,
+    trustedClientIpHeader,
     cookieSecure,
     tlsOptions,
   });

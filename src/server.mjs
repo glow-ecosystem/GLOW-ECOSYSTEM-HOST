@@ -198,32 +198,75 @@ export function createHostServer(config) {
   const staticPlanCatalog = JSON.parse(fs.readFileSync(PLAN_CATALOG_PATH, "utf8"));
   const staticApiContract = JSON.parse(fs.readFileSync(API_CONTRACT_PATH, "utf8"));
   const healthRpm = Number(config.healthRateLimitPerMin || 30);
+  const authRpm = Number(config.authRateLimitPerMin || 20);
+  const jobRpm = Number(config.jobRateLimitPerMin || 30);
   const healthBuckets = new Map();
-  const MAX_HEALTH_BUCKETS = 4096;
+  const authBuckets = new Map();
+  const jobBuckets = new Map();
+  const MAX_RATE_BUCKETS = 4096;
 
-  function checkHealthRateLimit(req) {
+  function normalizePeerIp(addr) {
+    const raw = String(addr || "unknown").trim();
+    if (raw.startsWith("::ffff:")) return raw.slice(7);
+    return raw;
+  }
+
+  function resolveVerifiedClientIp(req) {
+    const peerIp = normalizePeerIp(req.socket?.remoteAddress);
+    const trustedSet = config.trustedProxies;
+    const ingressSecret = String(config.ingressProxySecret || "");
+    if (!trustedSet || trustedSet.size === 0 || !ingressSecret) {
+      return peerIp;
+    }
+    if (!trustedSet.has(peerIp)) {
+      return peerIp;
+    }
+    const providedAuth = String(req.headers["x-glow-ingress-auth"] || "");
+    if (!providedAuth || !timingSafeEqualStr(providedAuth, ingressSecret)) {
+      return peerIp;
+    }
+    const hdrName = config.trustedClientIpHeader || "cf-connecting-ip";
+    const forwarded = String(req.headers[hdrName] || "").split(",")[0].trim();
+    if (!forwarded || forwarded.length > 64 || !/^[A-Za-z0-9:._-]+$/.test(forwarded)) {
+      return peerIp;
+    }
+    return normalizePeerIp(forwarded);
+  }
+
+  function checkBucketRateLimit(buckets, key, limitRpm) {
     const now = Date.now();
     const winMs = 60_000;
-    const rawIp = String(req.headers["x-real-ip"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
-    if (healthBuckets.size >= MAX_HEALTH_BUCKETS && !healthBuckets.has(rawIp)) {
-      for (const [k, arr] of healthBuckets.entries()) {
-        if (!arr.length || now - arr[arr.length - 1] >= winMs) healthBuckets.delete(k);
+    if (buckets.size >= MAX_RATE_BUCKETS && !buckets.has(key)) {
+      for (const [k, arr] of buckets.entries()) {
+        if (!arr.length || now - arr[arr.length - 1] >= winMs) buckets.delete(k);
       }
-      if (healthBuckets.size >= MAX_HEALTH_BUCKETS) {
-        const oldestKey = healthBuckets.keys().next().value;
-        if (oldestKey !== undefined) healthBuckets.delete(oldestKey);
+      if (buckets.size >= MAX_RATE_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey !== undefined) buckets.delete(oldestKey);
       }
     }
-    const prev = healthBuckets.get(rawIp) || [];
+    const prev = buckets.get(key) || [];
     const fresh = prev.filter((ts) => now - ts < winMs);
-    if (fresh.length >= healthRpm) {
-      healthBuckets.set(rawIp, fresh);
+    if (fresh.length >= limitRpm) {
+      buckets.set(key, fresh);
       const retryAfterSec = Math.max(1, Math.ceil((winMs - (now - fresh[0])) / 1000));
       return { allowed: false, retryAfterSec };
     }
     fresh.push(now);
-    healthBuckets.set(rawIp, fresh);
+    buckets.set(key, fresh);
     return { allowed: true, retryAfterSec: 0 };
+  }
+
+  function checkHealthRateLimit(req) {
+    return checkBucketRateLimit(healthBuckets, resolveVerifiedClientIp(req), healthRpm);
+  }
+
+  function checkAuthRateLimit(req) {
+    return checkBucketRateLimit(authBuckets, resolveVerifiedClientIp(req), authRpm);
+  }
+
+  function checkJobRateLimit(req) {
+    return checkBucketRateLimit(jobBuckets, resolveVerifiedClientIp(req), jobRpm);
   }
 
   async function handleRequest(req, res) {
@@ -304,8 +347,21 @@ export function createHostServer(config) {
         return sendJson(res, 200, staticPlanCatalog);
       }
 
-      // 4. Unified GLOW Auth: Login / Refresh / Logout
+      // 4. Unified GLOW Auth: Login / Refresh / Logout (rate-limited by verified ingress IP)
       if (method === "POST" && pathname === "/api/v1/auth/login") {
+        const rl = checkAuthRateLimit(req);
+        if (!rl.allowed) {
+          return sendJson(
+            res,
+            429,
+            {
+              error_code: "AUTH_RATE_LIMITED",
+              message: "authentication rate limit exceeded",
+              retry_after_sec: rl.retryAfterSec,
+            },
+            { "Retry-After": String(rl.retryAfterSec) }
+          );
+        }
         const raw = await readBody(req);
         const core = await proxy.forward({
           method: "POST",
@@ -341,6 +397,19 @@ export function createHostServer(config) {
       }
 
       if (method === "POST" && pathname === "/api/v1/auth/refresh") {
+        const rl = checkAuthRateLimit(req);
+        if (!rl.allowed) {
+          return sendJson(
+            res,
+            429,
+            {
+              error_code: "AUTH_RATE_LIMITED",
+              message: "authentication rate limit exceeded",
+              retry_after_sec: rl.retryAfterSec,
+            },
+            { "Retry-After": String(rl.retryAfterSec) }
+          );
+        }
         const auth = extractAuth(req, config);
         if (auth.mode === "cookie" && !validateCsrfIfCookie(req, auth)) {
           return sendJson(res, 403, { error_code: "CSRF_INVALID", message: "missing or invalid X-CSRF-Token" });
@@ -437,6 +506,29 @@ export function createHostServer(config) {
 
       if (!allowedExact.has(pathname) && !allowedJobRe.test(pathname)) {
         return sendJson(res, 404, { error_code: "ROUTE_NOT_ALLOWED", message: "endpoint not exposed by public host" });
+      }
+
+      const isJobSubmitSurface =
+        method === "POST" &&
+        (pathname === "/api/v1/glow-code/jobs" ||
+          pathname === "/api/v1/ai-assurance/engagements" ||
+          pathname === "/mcp/v1" ||
+          pathname === "/api/v1/mcp" ||
+          /^\/api\/v1\/jobs\/[^/]+\/recheck$/.test(pathname));
+      if (isJobSubmitSurface) {
+        const rlJob = checkJobRateLimit(req);
+        if (!rlJob.allowed) {
+          return sendJson(
+            res,
+            429,
+            {
+              error_code: "JOB_RATE_LIMITED",
+              message: "job submission rate limit exceeded",
+              retry_after_sec: rlJob.retryAfterSec,
+            },
+            { "Retry-After": String(rlJob.retryAfterSec) }
+          );
+        }
       }
 
       let bodyBuf = method === "GET" || method === "HEAD" ? Buffer.alloc(0) : await readBody(req);

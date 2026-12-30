@@ -69,6 +69,42 @@ function signEd25519Payload(privKey, payload) {
   return { payload, signature_b64: sig.toString("base64") };
 }
 
+function signGlowCodeReviewReceipt(privKey, repoDir, tenantId, domain = "video-factory") {
+  const rev = git(repoDir, "rev-parse", "--verify", "HEAD");
+  const trackedRaw = execFileSync("git", ["-C", repoDir, "ls-files", "-z"], {
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  });
+  const tracked = trackedRaw
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean)
+    .sort();
+  const entries = tracked.map((rel) => ({
+    path: rel,
+    sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(repoDir, rel))).digest("hex"),
+  }));
+  const artSha = crypto.createHash("sha256").update(canonicalJsonBytes(entries)).digest("hex");
+  return signEd25519Payload(privKey, {
+    schema_version: "gmaf-glow-code-review-receipt-v1",
+    tenant_id: tenantId,
+    reviewer_id: "acc-alpha-reviewer",
+    domain,
+    target_revision: rev,
+    target_artifacts_sha256: artSha,
+    sibling_paths: {
+      cli: "INSPECTED_CLEAN",
+      api: "INSPECTED_CLEAN",
+      ci: "INSPECTED_CLEAN",
+    },
+    input_validation: true,
+    caller_authenticated: true,
+    judge_calibrated: true,
+    rubric_frozen_hash: "c785eaaf67d7f7ba0147e92e51cb6329dcdbbd0e309a8ad257f6165a920a134e",
+    rationale: "Independent Ed25519 reviewer verified tracked snapshot bytes and test coverage.",
+    reviewed_at: "2026-12-30T15:00:00Z",
+  });
+}
+
 function makeTempCodeRepo(dir, { hasBug = true } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   git(dir, "init", "-q", "-b", "main");
@@ -163,7 +199,7 @@ test("GLOW-META-ASSURANCE-HOST hardened staging E2E (Invariants 1-3 + UI/REST/MC
           role: "K02_REVIEWER",
           reviewer_type: "INDEPENDENT_AI_REVIEWER",
           status: "ACTIVE",
-          domains: ["ai-workflow", "glow-factory"],
+          domains: ["ai-workflow", "glow-factory", "video-factory"],
           independence_class: "CLEAN_REVIEW",
           pubkey_pem: k02Key.pubPem,
         },
@@ -327,6 +363,13 @@ test("GLOW-META-ASSURANCE-HOST hardened staging E2E (Invariants 1-3 + UI/REST/MC
     body: JSON.stringify({ email: "alpha@example.invalid", password: "AlphaStrongPassword123!" }),
   });
   assert.equal(loginA.status, 200);
+  // Host-only cookies: MUST NOT include a Domain= attribute!
+  const rawSetCookiesA = loginA.headers.getSetCookie ? loginA.headers.getSetCookie() : [];
+  assert.ok(rawSetCookiesA.length >= 2);
+  for (const ck of rawSetCookiesA) {
+    assert.ok(!/;\s*Domain=/i.test(ck), `cookie must be host-only (no Domain=): ${ck}`);
+    assert.match(ck, /SameSite=Strict/);
+  }
   const jarA = parseSetCookies(loginA);
   const bodyA = await loginA.json();
   assert.equal(bodyA.access_token, undefined);
@@ -416,8 +459,10 @@ class P(unittest.TestCase):
   });
   assert.equal(advSub.status, 202);
   const advDone = await waitJob(hostUrl, alphaGet, (await advSub.json()).job.job_id);
-  assert.equal(advDone.verdict, "PASS_READY_FOR_ISSUER_ADMISSION");
+  // Sandbox isolation probe tests passed in cgroupv2+bwrap, while Glow Code honestly HOLDs without prod mutants/reviewer!
+  assert.equal(advDone.result.unit_tests.returncode, 0);
   assert.equal(advDone.result.unit_tests.sandbox_mode, "cgroupv2+bwrap+prlimit+killpg");
+  assert.equal(advDone.verdict, "HOLD");
 
   // Noisy-neighbor cross-tenant isolation through Public HOST:
   // Alpha submits a harmless output-flood fixture while Beta concurrently submits a valid Glow Code job.
@@ -433,6 +478,7 @@ class P(unittest.TestCase):
   );
   git(noisyRepoA, "add", ".");
   git(noisyRepoA, "commit", "-q", "-m", "harmless output flood fixture");
+  const rcptBetaGood = signGlowCodeReviewReceipt(k02Key.privKey, taskRepoB, "tenant-beta");
   const [noisySub, healthyBSub] = await Promise.all([
     fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
       method: "POST",
@@ -442,7 +488,7 @@ class P(unittest.TestCase):
     fetch(`${hostUrl}/api/v1/glow-code/jobs`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}` },
-      body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "healthy-b" }),
+      body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "healthy-b", review_receipt: rcptBetaGood }),
     }),
   ]);
   assert.equal(noisySub.status, 202);
@@ -512,15 +558,16 @@ class P(unittest.TestCase):
     assert.equal(cr.status, 404);
   }
 
-  // Fix Glow Code bug -> Linked Recheck -> PASS + SARIF/MD download + Caller Trust Override 400
+  // Fix Glow Code bug -> Linked Recheck -> PASS (with signed independent review receipt) + SARIF/MD download + Caller Trust Override 400
   fs.writeFileSync(path.join(taskRepoA, "app.py"), "def compute(x: int) -> int:\n    return x + 1\n", "utf8");
   git(taskRepoA, "add", "app.py");
   git(taskRepoA, "commit", "-q", "-m", "fix compute");
   const goodShaA = git(taskRepoA, "rev-parse", "HEAD");
+  const rcptAlphaGood = signGlowCodeReviewReceipt(k02Key.privKey, taskRepoA, "tenant-alpha");
   const gc2Resp = await fetch(`${hostUrl}/api/v1/jobs/${gc1Done.job_id}/recheck`, {
     method: "POST",
     headers: alphaPost,
-    body: JSON.stringify({ expected_revision: goodShaA }),
+    body: JSON.stringify({ expected_revision: goodShaA, review_receipt: rcptAlphaGood }),
   });
   assert.equal(gc2Resp.status, 202);
   const gc2Done = await waitJob(hostUrl, alphaGet, (await gc2Resp.json()).job.job_id);
@@ -754,13 +801,13 @@ class P(unittest.TestCase):
   // 7. Concurrency Burst (2 tenants, 2 products, 10 jobs) + Measured Single-Host Capacity + Backup/Restore & Restart
   const t0 = performance.now();
   const burstReqs = [
-    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-1", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-1" } },
-    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-2", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-2" } },
+    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-1", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-1", review_receipt: rcptAlphaGood } },
+    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-2", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-2", review_receipt: rcptAlphaGood } },
     { isAlpha: true, path: "/api/v1/ai-assurance/engagements", idem: "b-a-ai-1", body: { repo_path: taskRepoA, criteria_pack_id: "ai-workflow-governance-v1", test_subdir: ".", target_label: "b-a-ai-1" } },
-    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-1", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-1" } },
-    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-2", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-2" } },
-    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-3", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-3" } },
-    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-3", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-3" } },
+    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-1", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-1", review_receipt: rcptBetaGood } },
+    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-2", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-2", review_receipt: rcptBetaGood } },
+    { isAlpha: true, path: "/api/v1/glow-code/jobs", idem: "b-a-gc-3", body: { repo_path: taskRepoA, domain: "video-factory", target_label: "b-a-gc-3", review_receipt: rcptAlphaGood } },
+    { isAlpha: false, path: "/api/v1/glow-code/jobs", idem: "b-b-gc-3", body: { repo_path: taskRepoB, domain: "video-factory", target_label: "b-b-gc-3", review_receipt: rcptBetaGood } },
   ];
   const burstSubStart = new Map();
   const burstIds = [];
@@ -863,6 +910,7 @@ class P(unittest.TestCase):
     ],
     { env: noSbxEnv, stdio: ["ignore", "pipe", "pipe"] }
   );
+  const INGRESS_SECRET = crypto.randomBytes(32).toString("hex");
   const noSbxHostSrv = createHostServer(
     loadConfig({
       GLOW_HOST_BIND: "127.0.0.1",
@@ -871,6 +919,12 @@ class P(unittest.TestCase):
       GLOW_HOST_SESSION_SECRET: SESSION_SECRET,
       GLOW_CORE_SERVICE_SECRET: SERVICE_SECRET,
       GLOW_HOST_HEALTH_RPM: "3",
+      GLOW_HOST_AUTH_RPM: "2",
+      GLOW_HOST_JOB_RPM: "2",
+      GLOW_HOST_TRUSTED_PROXIES: "127.0.0.1,::1",
+      GLOW_HOST_INGRESS_PROXY_SECRET: INGRESS_SECRET,
+      GLOW_HOST_TRUSTED_CLIENT_IP_HEADER: "cf-connecting-ip",
+      GLOW_HOST_COOKIE_SECURE: "true",
       GLOW_BILLING_ENABLED: "false",
     })
   );
@@ -887,13 +941,83 @@ class P(unittest.TestCase):
     assert.equal(holdDoc.error_code, "SANDBOX_UNAVAILABLE");
     assert.equal(holdDoc.os_sandbox_probe, undefined, "public 503 health must not leak internal probe stderr/paths");
 
-    // 9. Public /api/v1/health rate-limiting proof (GLOW_HOST_HEALTH_RPM=3 -> 4th call returns 429 + Retry-After)
-    assert.equal((await fetch(`${noSbxHostUrl}/api/v1/health`)).status, 503);
-    assert.equal((await fetch(`${noSbxHostUrl}/api/v1/health`)).status, 503);
-    const rlResp = await fetch(`${noSbxHostUrl}/api/v1/health`);
+    // 9. Authenticated Proxy Header Trust + Anti-Spoof + 3-Surface Rate Limiting (Health + Auth + Jobs)
+    // 9a. Direct/local & unauthenticated-tunnel header spoofing MUST be ignored -> hits 429 on 4th call!
+    assert.equal((await fetch(`${noSbxHostUrl}/api/v1/health`, { headers: { "X-Real-IP": "198.51.100.1", "CF-Connecting-IP": "198.51.100.2" } })).status, 503);
+    assert.equal((await fetch(`${noSbxHostUrl}/api/v1/health`, { headers: { "X-GLOW-Ingress-Auth": "wrong-ingress-secret", "CF-Connecting-IP": "198.51.100.3" } })).status, 503);
+    const rlResp = await fetch(`${noSbxHostUrl}/api/v1/health`, { headers: { "X-Real-IP": "198.51.100.99", "CF-Connecting-IP": "198.51.100.99" } });
     assert.equal(rlResp.status, 429);
     assert.ok(Number(rlResp.headers.get("retry-after")) >= 1);
     assert.equal((await rlResp.json()).error_code, "HEALTH_RATE_LIMITED");
+
+    // 9b. Authenticated ingress (matching X-GLOW-Ingress-Auth from loopback peer) gets per-client-IP bucket!
+    const authEdgeResp = await fetch(`${noSbxHostUrl}/api/v1/health`, {
+      headers: { "X-GLOW-Ingress-Auth": INGRESS_SECRET, "CF-Connecting-IP": "203.0.113.10" },
+    });
+    assert.equal(authEdgeResp.status, 503, "distinct verified edge client IP must not be blocked by loopback bucket");
+
+    // 9c. Auth login rate limiting (GLOW_HOST_AUTH_RPM=2 -> 3rd call returns 429 AUTH_RATE_LIMITED)
+    for (let i = 0; i < 2; i++) {
+      await fetch(`${noSbxHostUrl}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Real-IP": `198.51.100.${20 + i}` },
+        body: JSON.stringify({ email: "nobody@example.invalid", password: "bad" }),
+      });
+    }
+    const authRl = await fetch(`${noSbxHostUrl}/api/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Real-IP": "198.51.100.99" },
+      body: JSON.stringify({ email: "nobody@example.invalid", password: "bad" }),
+    });
+    assert.equal(authRl.status, 429);
+    assert.equal((await authRl.json()).error_code, "AUTH_RATE_LIMITED");
+
+    // 9d. Job submission rate limiting on a live Core-backed HOST with GLOW_HOST_JOB_RPM=2 + Cookie Secure check
+    const secHostSrv = createHostServer(
+      loadConfig({
+        GLOW_HOST_BIND: "127.0.0.1",
+        GLOW_HOST_PORT: "0",
+        GMAF_CORE_URL: `http://127.0.0.1:${corePort}`,
+        GLOW_HOST_SESSION_SECRET: crypto.randomBytes(32).toString("hex"),
+        GLOW_CORE_SERVICE_SECRET: SERVICE_SECRET,
+        GLOW_HOST_JOB_RPM: "2",
+        GLOW_HOST_COOKIE_SECURE: "true",
+        GLOW_BILLING_ENABLED: "false",
+      })
+    );
+    await new Promise((resolve) => secHostSrv.listen(0, "127.0.0.1", resolve));
+    try {
+      const secUrl = `http://127.0.0.1:${secHostSrv.address().port}`;
+      const secLogin = await fetch(`${secUrl}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-GLOW-Client-Mode": "api" },
+        body: JSON.stringify({ email: "beta@example.invalid", password: "BetaStrongPassword123!" }),
+      });
+      assert.equal(secLogin.status, 200);
+      const secCookies = secLogin.headers.getSetCookie ? secLogin.headers.getSetCookie() : [];
+      for (const ck of secCookies) {
+        assert.match(ck, /;\s*Secure\b/, `cookie must include Secure when GLOW_HOST_COOKIE_SECURE=true: ${ck}`);
+        assert.ok(!/;\s*Domain=/i.test(ck), `cookie must remain host-only: ${ck}`);
+      }
+      const secTok = (await secLogin.json()).access_token;
+      for (let i = 0; i < 2; i++) {
+        const jr = await fetch(`${secUrl}/api/v1/glow-code/jobs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${secTok}`, "CF-Connecting-IP": `198.51.100.${50 + i}` },
+          body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: `rl-job-${i}` }),
+        });
+        assert.equal(jr.status, 202);
+      }
+      const jobRl = await fetch(`${secUrl}/api/v1/glow-code/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${secTok}`, "CF-Connecting-IP": "198.51.100.77" },
+        body: JSON.stringify({ repo_path: taskRepoB, domain: "video-factory", target_label: "rl-job-blocked" }),
+      });
+      assert.equal(jobRl.status, 429);
+      assert.equal((await jobRl.json()).error_code, "JOB_RATE_LIMITED");
+    } finally {
+      await new Promise((resolve) => secHostSrv.close(resolve));
+    }
   } finally {
     await new Promise((resolve) => noSbxHostSrv.close(resolve));
     if (noSbxCore.exitCode === null) {
@@ -902,9 +1026,58 @@ class P(unittest.TestCase):
     }
   }
 
-  // 10. Validate ops/Caddyfile.example uses valid Caddy v2 TLS 1.3 block syntax and port 8792
+  // 10. Common-Cut (DB + Ledger + Checkpoint) Backup, Verify, Restore & Anti-Replay Stale-Cut Rejection
+  const ccLedgerDir = path.join(workDir, "cc_ledgers");
+  const ccCkptDir = path.join(workDir, "cc_ckpts");
+  const ccBakOut = path.join(workDir, "cc_backups");
+  fs.mkdirSync(ccLedgerDir, { recursive: true });
+  fs.mkdirSync(ccCkptDir, { recursive: true });
+  const cfgSha = "a".repeat(64);
+  const head1 = "1".repeat(64);
+  const head2 = "2".repeat(64);
+  fs.writeFileSync(
+    path.join(ccLedgerDir, "ai_wf_ledger.json"),
+    JSON.stringify({ schema_version: "gmaf-nonce-ledger-v4", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 1, consumed_head_hash: head1, consumed: { "j1::n1": {} } }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(ccCkptDir, "ai_wf_ckpt.json"),
+    JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 1, consumed_head_hash: head1 }),
+    "utf8"
+  );
+  const ccBak1 = JSON.parse(
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", dbPath, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--out-dir", ccBakOut], { encoding: "utf8" })
+  );
+  assert.equal(ccBak1.status, "OK");
+  assert.equal(ccBak1.stores_count, 1);
+  const ccVer1 = JSON.parse(
+    execFileSync("bash", [backupScript, "verify-common-cut", "--bundle-dir", ccBak1.bundle_dir], { encoding: "utf8" })
+  );
+  assert.equal(ccVer1.status, "OK");
+
+  // Advance live ledger + checkpoint to seq=2 -> attempting to restore stale seq=1 cut MUST FAIL CLOSED!
+  fs.writeFileSync(
+    path.join(ccLedgerDir, "ai_wf_ledger.json"),
+    JSON.stringify({ schema_version: "gmaf-nonce-ledger-v4", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 2, consumed_head_hash: head2, consumed: { "j1::n1": {}, "j2::n2": {} } }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(ccCkptDir, "ai_wf_ckpt.json"),
+    JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 2, consumed_head_hash: head2 }),
+    "utf8"
+  );
+  let staleRestoreFailed = false;
+  try {
+    execFileSync("bash", [backupScript, "restore-common-cut", "--db", dbPath, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--bundle-dir", ccBak1.bundle_dir], { encoding: "utf8", stdio: "pipe" });
+  } catch (err) {
+    staleRestoreFailed = String(err.stderr || err.message).includes("NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  }
+  assert.equal(staleRestoreFailed, true, "restore-common-cut MUST reject stale cut behind live checkpoint seq");
+
+  // Validate ops/Caddyfile.example uses valid Caddy v2 TLS 1.3 block syntax, port 8792 & X-GLOW-Ingress-Auth
   const caddyTxt = fs.readFileSync(path.join(hostRoot, "ops", "Caddyfile.example"), "utf8");
   assert.match(caddyTxt, /tls\s*\{\s*protocols\s+tls1\.3\s*\}/);
   assert.match(caddyTxt, /reverse_proxy\s+127\.0\.0\.1:8792\b/);
+  assert.match(caddyTxt, /header_up\s+X-GLOW-Ingress-Auth\b/);
   assert.ok(!caddyTxt.includes("127.0.0.1:8790"));
 });

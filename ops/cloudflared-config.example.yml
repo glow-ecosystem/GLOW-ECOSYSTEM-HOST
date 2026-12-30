@@ -1,5 +1,8 @@
 # Named Persistent Cloudflare Tunnel Template for Stable Commercial HTTPS Domain
 # POLICY: NEVER use ephemeral `trycloudflare.com` quick tunnels for customer or pilot URLs.
+# INGRESS AUTH REQUIREMENT: Configure a Cloudflare Transform Rule to OVERWRITE `X-GLOW-Ingress-Auth`
+# with `GLOW_HOST_INGRESS_PROXY_SECRET` and set `GLOW_HOST_TRUSTED_PROXIES=127.0.0.1,::1` +
+# `GLOW_HOST_TRUSTED_CLIENT_IP_HEADER=cf-connecting-ip` + `GLOW_HOST_COOKIE_SECURE=true` on HOST.
 # Create a named tunnel bound to the Founder-approved domain only after Founder authorization:
 #   cloudflared tunnel login
 #   cloudflared tunnel create glow-meta-assurance-prod
