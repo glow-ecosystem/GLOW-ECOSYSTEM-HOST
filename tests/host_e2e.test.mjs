@@ -100,6 +100,8 @@ function signGlowCodeReviewReceipt(privKey, repoDir, tenantId, domain = "video-f
     caller_authenticated: true,
     judge_calibrated: true,
     rubric_frozen_hash: "c785eaaf67d7f7ba0147e92e51cb6329dcdbbd0e309a8ad257f6165a920a134e",
+    measured_cost_usd: 0.01,
+    cost_measurement_basis: "e2e-meter-v1",
     rationale: "Independent Ed25519 reviewer verified tracked snapshot bytes and test coverage.",
     reviewed_at: "2026-12-30T15:00:00Z",
   });
@@ -1026,53 +1028,140 @@ class P(unittest.TestCase):
     }
   }
 
-  // 10. Common-Cut (DB + Ledger + Checkpoint) Backup, Verify, Restore & Anti-Replay Stale-Cut Rejection
-  const ccLedgerDir = path.join(workDir, "cc_ledgers");
-  const ccCkptDir = path.join(workDir, "cc_ckpts");
-  const ccBakOut = path.join(workDir, "cc_backups");
+  // 10. Common-Cut (DB + Ledger + Checkpoint + Independent Anti-Rollback Anchor)
+  // Proves: writer drain, ledger+checkpoint+anchor parity, missing checkpoint w/ newer ledger HOLD,
+  // missing ledger w/ newer checkpoint HOLD, same-seq different-head HOLD, mid-3-write crash + controlled
+  // recover-common-cut, and non-regression of BOTH DB watermark AND nonce store.
+  const ccWork = path.join(workDir, "cc_drill");
+  const ccLedgerDir = path.join(ccWork, "ledgers");
+  const ccCkptDir = path.join(ccWork, "ckpts");
+  const ccAnchorDir = path.join(ccWork, "independent_anchor");
+  const ccBakOut = path.join(ccWork, "backups");
   fs.mkdirSync(ccLedgerDir, { recursive: true });
   fs.mkdirSync(ccCkptDir, { recursive: true });
+  fs.mkdirSync(ccAnchorDir, { recursive: true });
+  const ccDb = path.join(ccWork, "cc_ops.sqlite3");
+  const ccAnchor = path.join(ccAnchorDir, "anchor.json");
+  // Seed isolated SQLite DB with jobs table so DB watermark anti-rollback is tested deterministically
+  execFileSync("python3", [
+    "-B", "-c",
+    `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("CREATE TABLE jobs(id TEXT PRIMARY KEY)"); c.execute("INSERT INTO jobs VALUES ('j1')"); c.commit(); c.close()`,
+  ]);
   const cfgSha = "a".repeat(64);
   const head1 = "1".repeat(64);
   const head2 = "2".repeat(64);
-  fs.writeFileSync(
-    path.join(ccLedgerDir, "ai_wf_ledger.json"),
-    JSON.stringify({ schema_version: "gmaf-nonce-ledger-v4", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 1, consumed_head_hash: head1, consumed: { "j1::n1": {} } }),
-    "utf8"
-  );
-  fs.writeFileSync(
-    path.join(ccCkptDir, "ai_wf_ckpt.json"),
-    JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 1, consumed_head_hash: head1 }),
-    "utf8"
-  );
+  const head2Fork = "f".repeat(64);
+  const lPath = path.join(ccLedgerDir, "ai_wf_ledger.json");
+  const cPath = path.join(ccCkptDir, "ai_wf_ckpt.json");
+  const writeStorePair = (seq, head) => {
+    const lRaw = JSON.stringify({ schema_version: "gmaf-nonce-ledger-v4", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq, consumed_head_hash: head, consumed: { [`j${seq}::n${seq}`]: {} } });
+    fs.writeFileSync(lPath, lRaw, "utf8");
+    const lSha = crypto.createHash("sha256").update(Buffer.from(lRaw, "utf8")).digest("hex");
+    fs.writeFileSync(cPath, JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq, consumed_head_hash: head, ledger_sha256: lSha }), "utf8");
+  };
+  const expectHold = (args, expectedCode, extraEnv = {}) => {
+    let failed = false;
+    let errText = "";
+    try {
+      execFileSync("bash", [backupScript, ...args], { encoding: "utf8", stdio: "pipe", env: { ...process.env, ...extraEnv } });
+    } catch (err) {
+      failed = true;
+      errText = String(err.stderr || err.message);
+    }
+    assert.equal(failed, true, `expected HOLD (${expectedCode}) for ${args.join(" ")}`);
+    assert.ok(errText.includes(expectedCode), `expected ${expectedCode} in stderr, got: ${errText}`);
+  };
+
+  // 10a. Cut #1 at seq=1, jobs=1 -> backup + verify + live verify OK
+  writeStorePair(1, head1);
   const ccBak1 = JSON.parse(
-    execFileSync("bash", [backupScript, "backup-common-cut", "--db", dbPath, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--out-dir", ccBakOut], { encoding: "utf8" })
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--out-dir", path.join(ccBakOut, "cut1")], { encoding: "utf8" })
   );
   assert.equal(ccBak1.status, "OK");
+  assert.equal(ccBak1.writer_drained, true);
   assert.equal(ccBak1.stores_count, 1);
-  const ccVer1 = JSON.parse(
-    execFileSync("bash", [backupScript, "verify-common-cut", "--bundle-dir", ccBak1.bundle_dir], { encoding: "utf8" })
-  );
-  assert.equal(ccVer1.status, "OK");
+  assert.equal(ccBak1.db_watermark.jobs_count, 1);
+  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-common-cut", "--bundle-dir", ccBak1.bundle_dir], { encoding: "utf8" })).status, "OK");
+  assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], { encoding: "utf8" })).status, "OK");
 
-  // Advance live ledger + checkpoint to seq=2 -> attempting to restore stale seq=1 cut MUST FAIL CLOSED!
-  fs.writeFileSync(
-    path.join(ccLedgerDir, "ai_wf_ledger.json"),
-    JSON.stringify({ schema_version: "gmaf-nonce-ledger-v4", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 2, consumed_head_hash: head2, consumed: { "j1::n1": {}, "j2::n2": {} } }),
-    "utf8"
+  // 10b. Advance live DB (jobs=2) + ledger + checkpoint to seq=2, take Cut #2
+  execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("INSERT INTO jobs VALUES ('j2')"); c.commit(); c.close()`]);
+  writeStorePair(2, head2);
+  const ccBak2 = JSON.parse(
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--out-dir", path.join(ccBakOut, "cut2")], { encoding: "utf8" })
   );
-  fs.writeFileSync(
-    path.join(ccCkptDir, "ai_wf_ckpt.json"),
-    JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 2, consumed_head_hash: head2 }),
-    "utf8"
+  assert.equal(ccBak2.status, "OK");
+  assert.equal(ccBak2.db_watermark.jobs_count, 2);
+
+  // Stale Cut #1 MUST be blocked by NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+
+  // 10c. Checkpoint missing while ledger is newer (seq=2) -> verify-live & restore HOLD; recover with stale Cut #1 HOLD; recover with trusted Cut #2 OK!
+  fs.unlinkSync(cPath);
+  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], "LIVE_CHECKPOINT_MISSING_LEDGER_PRESENT");
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "LIVE_CHECKPOINT_MISSING_LEDGER_PRESENT");
+  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  const recCkpt = JSON.parse(
+    execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], { encoding: "utf8" })
   );
-  let staleRestoreFailed = false;
-  try {
-    execFileSync("bash", [backupScript, "restore-common-cut", "--db", dbPath, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--bundle-dir", ccBak1.bundle_dir], { encoding: "utf8", stdio: "pipe" });
-  } catch (err) {
-    staleRestoreFailed = String(err.stderr || err.message).includes("NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  assert.equal(recCkpt.status, "OK");
+  assert.equal(recCkpt.journal_state, "RECOVERED_CLEAN");
+  assert.equal(fs.existsSync(cPath), true);
+
+  // 10d. Ledger missing while checkpoint is newer (seq=2) -> verify-live & restore HOLD; recover with stale Cut #1 HOLD; recover with trusted Cut #2 OK!
+  fs.unlinkSync(lPath);
+  expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], "LIVE_LEDGER_MISSING_CHECKPOINT_PRESENT");
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "LIVE_LEDGER_MISSING_CHECKPOINT_PRESENT");
+  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak1.bundle_dir], "NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  const recLed = JSON.parse(
+    execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], { encoding: "utf8" })
+  );
+  assert.equal(recLed.status, "OK");
+  assert.equal(fs.existsSync(lPath), true);
+
+  // 10e. Same seq=2, DIFFERENT consumed_head_hash (equivocation/fork!) -> CHAIN_HEAD_MISMATCH_SAME_SEQ HOLD!
+  const forkLedgerDir = path.join(ccWork, "fork_ledgers");
+  const forkCkptDir = path.join(ccWork, "fork_ckpts");
+  const forkAnchor = path.join(ccWork, "fork_anchor.json");
+  fs.mkdirSync(forkLedgerDir, { recursive: true });
+  fs.mkdirSync(forkCkptDir, { recursive: true });
+  const forkLRaw = JSON.stringify({ schema_version: "gmaf-nonce-ledger-v4", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 2, consumed_head_hash: head2Fork, consumed: { "j2::n2fork": {} } });
+  fs.writeFileSync(path.join(forkLedgerDir, "ai_wf_ledger.json"), forkLRaw, "utf8");
+  const forkLSha = crypto.createHash("sha256").update(Buffer.from(forkLRaw, "utf8")).digest("hex");
+  fs.writeFileSync(path.join(forkCkptDir, "ai_wf_ckpt.json"), JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq: 2, consumed_head_hash: head2Fork, ledger_sha256: forkLSha }), "utf8");
+  const ccBakFork = JSON.parse(
+    execFileSync("bash", [backupScript, "backup-common-cut", "--db", ccDb, "--ledger-dir", forkLedgerDir, "--checkpoint-dir", forkCkptDir, "--anchor-file", forkAnchor, "--out-dir", path.join(ccBakOut, "cut_fork")], { encoding: "utf8" })
+  );
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBakFork.bundle_dir], "CHAIN_HEAD_MISMATCH_SAME_SEQ");
+  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBakFork.bundle_dir], "CHAIN_HEAD_MISMATCH_SAME_SEQ");
+
+  // 10f. Crash mid-3-writes (CHECKPOINTS_WRITTEN & LEDGERS_WRITTEN) -> verify-live & restore HOLD -> recover-common-cut cleanly commits!
+  for (const crashStage of ["CHECKPOINTS_WRITTEN", "LEDGERS_WRITTEN"]) {
+    let crashedRc = 0;
+    try {
+      execFileSync("bash", [backupScript, "restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], {
+        encoding: "utf8",
+        stdio: "pipe",
+        env: { ...process.env, GMAF_TEST_CRASH_AFTER_STAGE: crashStage },
+      });
+    } catch (err) {
+      crashedRc = err.status || 0;
+    }
+    assert.equal(crashedRc, 99, `expected simulated crash exit 99 at ${crashStage}`);
+    expectHold(["verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], "INTERRUPTED_RESTORE_JOURNAL_PRESENT");
+    expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], "INTERRUPTED_RESTORE_JOURNAL_PRESENT");
+    const recCrash = JSON.parse(
+      execFileSync("bash", [backupScript, "recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], { encoding: "utf8" })
+    );
+    assert.equal(recCrash.status, "OK");
+    assert.equal(recCrash.journal_state, "RECOVERED_CLEAN");
+    assert.equal(JSON.parse(execFileSync("bash", [backupScript, "verify-live-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor], { encoding: "utf8" })).status, "OK");
   }
-  assert.equal(staleRestoreFailed, true, "restore-common-cut MUST reject stale cut behind live checkpoint seq");
+
+  // 10g. DB cannot roll back even when nonce seq is identical (jobs=3 live vs jobs=2 in ccBak2 -> DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT!)
+  execFileSync("python3", ["-B", "-c", `import sqlite3; c=sqlite3.connect(${JSON.stringify(ccDb)}); c.execute("INSERT INTO jobs VALUES ('j3')"); c.commit(); c.close()`]);
+  expectHold(["restore-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], "DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
+  expectHold(["recover-common-cut", "--db", ccDb, "--ledger-dir", ccLedgerDir, "--checkpoint-dir", ccCkptDir, "--anchor-file", ccAnchor, "--bundle-dir", ccBak2.bundle_dir], "DB_ROLLBACK_FORBIDDEN_BY_COMMON_CUT");
 
   // Validate ops/Caddyfile.example uses valid Caddy v2 TLS 1.3 block syntax, port 8792 & X-GLOW-Ingress-Auth
   const caddyTxt = fs.readFileSync(path.join(hostRoot, "ops", "Caddyfile.example"), "utf8");

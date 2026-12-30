@@ -47,22 +47,39 @@ Before provisioning any invited pilot customer tenant, verify every item:
 Never restore SQLite `gmaf_ops.sqlite3` alone without its paired cross-NVMe nonce ledgers and checkpoints (a DB-only or stale-cut restore must never resurrect a consumed F001 nonce):
 
 ```bash
-# Atomic common-cut backup (DB + all ledgers + all cross-NVMe checkpoints)
+# Atomic writer-drained common-cut backup (DB + all ledgers + all checkpoints + independent anti-rollback anchor)
 ./ops/backup_and_rollback.sh backup-common-cut \
   --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
   --ledger-dir /var/lib/glow-gmaf/ledgers \
   --checkpoint-dir /var/lib/glow-gmaf-checkpoints \
+  --anchor-file /var/lib/glow-gmaf-anchor/anti_rollback_anchor.json \
   --out-dir /var/backups/glow-gmaf
 
-# Verify manifest SHA-256, DB integrity_check, and ledger<->checkpoint parity
+# Verify bundle manifest SHA-256, DB integrity_check/watermark, and ledger<->checkpoint parity
 ./ops/backup_and_rollback.sh verify-common-cut \
   --bundle-dir /var/backups/glow-gmaf/common-cut-YYYYMMDDTHHMMSSZ
 
-# Atomic restore (FAILS CLOSED with NONCE_ROLLBACK_FORBIDDEN_BY_COMMON_CUT if live checkpoint seq > backup seq)
+# Audit live DB + ledgers + checkpoints + anchor + restore-journal cleanliness
+./ops/backup_and_rollback.sh verify-live-common-cut \
+  --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
+  --ledger-dir /var/lib/glow-gmaf/ledgers \
+  --checkpoint-dir /var/lib/glow-gmaf-checkpoints \
+  --anchor-file /var/lib/glow-gmaf-anchor/anti_rollback_anchor.json
+
+# Atomic journaled 3-store restore (FAILS CLOSED on missing/corrupt/diverged store, same-seq head fork, DB rollback, or nonce rollback)
 ./ops/backup_and_rollback.sh restore-common-cut \
   --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
   --ledger-dir /var/lib/glow-gmaf/ledgers \
   --checkpoint-dir /var/lib/glow-gmaf-checkpoints \
+  --anchor-file /var/lib/glow-gmaf-anchor/anti_rollback_anchor.json \
+  --bundle-dir /var/backups/glow-gmaf/common-cut-YYYYMMDDTHHMMSSZ
+
+# Controlled crash/missing-store recovery from a trusted non-regressing cut (never rolls back DB or nonces)
+./ops/backup_and_rollback.sh recover-common-cut \
+  --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
+  --ledger-dir /var/lib/glow-gmaf/ledgers \
+  --checkpoint-dir /var/lib/glow-gmaf-checkpoints \
+  --anchor-file /var/lib/glow-gmaf-anchor/anti_rollback_anchor.json \
   --bundle-dir /var/backups/glow-gmaf/common-cut-YYYYMMDDTHHMMSSZ
 ```
 
