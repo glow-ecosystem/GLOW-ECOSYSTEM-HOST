@@ -31,29 +31,38 @@
 
 ---
 
-## 3. Invited Customer Onboarding Flow (Both Products)
+## 3. Ops-Assisted Pilot Intake Contract & Customer Onboarding Flow (Both Products)
 
-1. Provision isolated tenant directory (`0700`) and create tenant on plan `free_trial` (or `pilot_combined` for invited combined trials).
-2. Provision separate `customer` and independent `reviewer` accounts; deliver login URL (`https://<approved-domain>`) and initial password out-of-band (never via git/logs/public chat).
-3. **Glow Code Journey (Builder Coding Assurance):** Login -> submit git-tracked target repo + domain -> receive trusted-harness & dual-mode (`-B`/`-O -B`) 5-state mutation report (`SARIF 2.1.0` + Markdown) -> fix defects -> linked Re-Check -> independent Ed25519 review receipt -> out-of-band F001 admission.
-4. **AI Assurance Journey (Independent QC/QA — Workspace First, Video/Web Next):** Login -> select criteria pack (`ai-workflow-governance-v1` or `glow-factory-assurance-v1`) -> immutable read-only `git ls-files -z` snapshot -> host-side AST/manifest probes + trusted harness -> independent Ed25519 K02 review -> remediate on isolated clone -> linked Retest -> F001 admission receipt handed to Operations/Assurance.
+> **Pilot Intake Scope Lock:** Invited pilot intake is **Ops-assisted** (no automated external customer git downloader is built in this slice). Ops stages an immutable read-only git checkout inside the tenant's isolated `0700` workspace root before job submission.
+
+1. **Allowed Sources & Immutable Revision Lock:**
+   - Only clean git repositories (`git ls-files -z`) inside the tenant's provisioned `allowed_roots` are accepted; `.gitignore`d/untracked files are excluded, tracked secret filenames (`.env`, `*.pem`, `*.key`, `id_rsa`, `credentials.json`) fail closed (`SNAPSHOT_FORBIDDEN_SECRET_FILE`), and runtime pre-copy caps (`400 files / 16 MiB` Glow Code; `1,500 files / 64 MiB` AI Assurance) are enforced before copying any file.
+   - Every submission pins an exact target `commit_sha` / immutable `snapshot_sha256`; mutating source code requires a new commit and linked `recheck` / `retest` referencing the prior job ID.
+2. **Account Provisioning & Handoff:**
+   - Provision isolated non-overlapping tenant directory (`0700`) on `free_trial` or `pilot_combined`; create separate `customer` and independent `reviewer` accounts; deliver login URL (`https://<approved-domain>`) and initial credentials out-of-band (never via git/logs/public chat).
+3. **Glow Code Journey (Builder Coding Assurance):** Login -> submit git-tracked target repo + supported domain (`data-etl`, `fintech-ledger`, `saas-api-auth`, `video-factory`) + task-specific contract -> receive trusted-harness & dual-mode (`-B`/`-O -B`) 5-state mutation report (`SARIF 2.1.0` + Markdown) -> fix defects -> linked Re-Check -> independent Ed25519 review receipt -> out-of-band F001 admission.
+4. **AI Assurance Journey (Independent QC/QA — Workspace First, Video/Web Next):** Login -> select versioned criteria pack (`ai-workflow-governance-v1` or `glow-factory-assurance-v1`) -> immutable read-only `git ls-files -z` snapshot -> host-side AST/manifest probes + trusted harness -> independent Ed25519 K02 review -> remediate on isolated clone -> linked Retest -> export JSON/Markdown/SARIF report & F001 admission receipt handed to Operations/Assurance.
+5. **End-of-Pilot Data Handling (`PROPOSED / OPS-ASSISTED`):** Because automated `retention_days` pruning is `PROPOSED / NOT_ENFORCED`, at pilot closure Ops revokes tenant accounts/sessions (`revoke_account`), exports final customer-authorized report bundles, archives immutable audit/ledger proofs per governance policy, and retires temporary tenant workspace clones via OS Trash (`gio trash`, never `rm -rf`).
 
 ---
 
 ## 4. Service Scope, Trust Boundaries & Uncalibrated Criteria Policy
 
-- **Glow Code Role:** Helps Builders construct and verify code cleanly (`BUILDER_CODING_ASSURANCE_NO_SCORE_TRANSFER_TO_AI_ASSURANCE`). Does NOT self-certify Glow Code itself and does NOT transfer scores/verdicts to AI Assurance.
+- **Glow Code Role:** Helps Builders construct and verify code cleanly (`BUILDER_CODING_ASSURANCE_NO_SCORE_TRANSFER_TO_AI_ASSURANCE`). Does NOT self-certify Glow Code itself and does NOT transfer scores/verdicts to AI Assurance. Domains without a trusted adapter (e.g., `workspace`) MUST be logged as `CAPABILITY_GAP` — never borrow another domain adapter.
 - **AI Assurance Role:** Independent QC/QA evaluator using explicit rubrics, host-side non-importing static/manifest probes, and separate Ed25519 K02 reviewers.
 - **Honest Execution Trust Ceiling:** Customer Python code runs inside OS isolation (`cgroupv2+bwrap+prlimit+killpg`) via Core's trusted harness, explicitly classified as **`CUSTOMER_IN_PROCESS_HARNESS_BOUNDED`** — **never** claimed as an absolute tamper-proof oracle for hostile customer code, and always corroborated by host-side zero-import static AST/manifest/frozen-gate oracles + independent K02 review.
-- **Uncalibrated / Artistic Criteria:** When expanding packs to Video or Web (`AS-09`), any artistic, visual, UX, or domain-judgment criterion without a calibrated independent rubric MUST be recorded as **`UNKNOWN / NOT_CALIBRATED`** — never inferred from unit test pass counts.
+- **Uncalibrated / Artistic Criteria:** When expanding packs to Video or Web (`AS-09`), any artistic, visual, UX, or domain-judgment criterion without a calibrated independent rubric MUST be recorded as **`UNKNOWN / HUMAN_REQUIRED`** — never inferred from unit test pass counts.
 - **Not External Certification:** Pilot reports do not constitute ISO/SOC2/regulatory certification.
 
 ---
 
-## 5. Quotas, Measured Capacity & Honest Cost Accounting
+## 5. Quotas, Measured Capacity, Infra Headroom & Honest Cost Accounting
 
-- **Pilot Plan (`free_trial`):** `10` jobs/day, `2` concurrent jobs, `200` files / `8 MiB` pre-copy tracked snapshot cap, `GLOW_BILLING_ENABLED=false`.
-- **Measured Single-Host Capacity Envelope (12 vCPU, 30.5 GiB RAM, 3 Workers, Real Dual-Mode AST Mutation):** `7/7` concurrent jobs, `0` duplicates, `0` lost, `~2.2s–3.8s` total burst (`p50 ~1.3s–2.1s`, `1.8–3.2 jobs/s`). Keep at least `15%` free disk headroom on host root and runtime/sandbox volumes before adding pilot tenants (limit pilot strictly to a small invited cohort whenever host disk utilization is near capacity).
+- **Enforced Pilot Plan Limits (`free_trial` / `pilot_combined`):** `10` / `40` jobs/day (`DAILY_QUOTA_EXCEEDED`), `2` / `4` concurrent jobs (`CONCURRENCY_QUOTA_EXCEEDED`), `GLOW_BILLING_ENABLED=false`. Runtime pre-copy tracked snapshot caps are currently fixed by product (`400 files / 16 MiB` Glow Code; `1,500 files / 64 MiB` AI Assurance). `monthly_job_quota`, `retention_days`, per-plan snapshot overrides, and list pricing are explicitly **`PROPOSED / NOT_ENFORCED`** (`PLAN_CATALOG.json`).
+- **Measured Single-Host Capacity Envelope (12 vCPU, 30.5 GiB RAM, 3 Workers, Real Dual-Mode AST Mutation):** `7/7` concurrent jobs, `0` duplicates, `0` lost, `~2.2s–3.8s` total burst (`p50 ~1.3s–2.1s`, `1.8–3.2 jobs/s`).
+- **Infrastructure Headroom & Power-Loss / Restart Consequences (`PRE-RELEASE GATE`):**
+  - Keep **at least `15%` free disk headroom** on host root and runtime volumes before admitting external pilot tenants or running batch workloads. If host root utilization is `>= 85%` (e.g., `93%` observed on pilot workstation), external customer admission stays **`HOLD`** until Infra/Ops restores headroom.
+  - While `Linger=no` (default until Founder approves `sudo loginctl enable-linger`), an unattended host reboot or user logout stops both user services (`glow-meta-assurance-core`, `glow-meta-assurance-host`); after restart, SQLite WAL + fenced lease recovery preserve committed jobs cleanly, and any interrupted restore journal holds new traffic (`503 RESTORE_JOURNAL_INCOMPLETE`) until `recover-common-cut` passes readback.
 - **Honest Cost Separation (`provider_api_cost_usd` != `total_cost_usd` != Free):**
   - `provider_api_cost_usd = 0.0` is recorded **ONLY** when accompanied by Core's deterministic offline measurement receipt (`provider_mode=LOCAL_OFFLINE_DETERMINISTIC`, `external_api_calls=0`, `measured=true`).
   - `total_cost_usd` (compute, electricity, storage, ops, human reviewer time) remains **`UNKNOWN`** (`free_is_not_assumed=true`) until explicitly metered — zero provider API cost is **never** equated with "free".

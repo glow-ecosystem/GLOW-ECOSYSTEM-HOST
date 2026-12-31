@@ -75,35 +75,53 @@ Add `SMOKE_ONLY=1` for automated CI/staging smoke checks.
 - **Journals:** `journalctl -u glow-meta-assurance-core -u glow-meta-assurance-host -f` (secrets and host paths are scrubbed before reaching HOST responses).
 - **Key Metrics to Watch:** `GET /api/v1/usage` (tenant daily/concurrency quota), SQLite WAL file size, worker lease-recovery count, `STALE_WORKER_WRITE_REJECTED` audit events, and cgroup OOM/output-cap job rejections.
 
-## 7. Online Backup, Upgrade & Rollback Procedure
-### Online SQLite WAL Backup & Integrity Check
+## 7. Common-Cut Backup, Version Cutover & Rollback Procedure
+### Writer-Drained Common-Cut Backup & Integrity Check
+Never restore `gmaf_ops.sqlite3` alone once `db_state_meta` common-cut anti-rollback is active. Use `ops/backup_and_rollback.sh` to coordinate DB + nonce ledgers + cross-device checkpoints + HMAC anchor:
 ```bash
-./ops/backup_and_rollback.sh backup --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 --out-dir /var/backups/glow-gmaf
-./ops/backup_and_rollback.sh verify --backup /var/backups/glow-gmaf/gmaf_ops-<UTC>.sqlite3
+./ops/backup_and_rollback.sh backup-common-cut \
+  --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
+  --ledger-dir /var/lib/glow-gmaf/ledgers \
+  --checkpoint-dir /var/lib/glow-gmaf-checkpoints \
+  --anchor-file /var/lib/glow-gmaf-anchor/anchor.json \
+  --anchor-key-file /etc/glow-gmaf/anchor_hmac.key \
+  --out-dir /var/backups/glow-gmaf
+./ops/backup_and_rollback.sh verify-common-cut --bundle-dir /var/backups/glow-gmaf/common-cut-<UTC>
+./ops/backup_and_rollback.sh verify-live-common-cut \
+  --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 \
+  --ledger-dir /var/lib/glow-gmaf/ledgers \
+  --checkpoint-dir /var/lib/glow-gmaf-checkpoints \
+  --anchor-file /var/lib/glow-gmaf-anchor/anchor.json \
+  --anchor-key-file /etc/glow-gmaf/anchor_hmac.key
 ```
-Backups use SQLite's online `Connection.backup()` API + `PRAGMA integrity_check` + SHA-256 sidecar (`0600` permissions). Note: Glow Code / AI Assurance F001 replay continuity checkpoints MUST remain on a separate fault/backup domain from the ops SQLite backup so restoring old DB snapshots cannot cause admission nonce replay.
+*(Legacy single-DB `backup`/`verify` commands remain solely for pre-upgrade cold snapshots of legacy schema DBs that do not yet have `db_state_meta`.)*
 
-### Zero-Surprise Upgrade & Rollback
-1. Take an online backup (`./ops/backup_and_rollback.sh backup ...`) and record exact running git SHAs of both repos.
-2. Pull the Founder-approved release tag/SHA into `/opt/glow-meta-assurance-factory` and `/opt/glow-meta-assurance-host`.
-3. Run `npm run verify:boundary` and restart `glow-meta-assurance-core` then `glow-meta-assurance-host`.
-4. Run `npm run smoke`. If any check fails, roll back:
+### Zero-Surprise Version Cutover (Legacy Main -> Common-Cut Candidate) & Rollback
+1. Record exact running git SHAs of Core & HOST and verify host disk headroom (`>= 15%` free on root and data volumes).
+2. Stop live services (`systemctl stop glow-meta-assurance-host glow-meta-assurance-core`) and take a verified pre-upgrade cold DB snapshot (`./ops/backup_and_rollback.sh backup ...` + `verify ...`) plus read-only copies of all live ledgers and checkpoints.
+3. Update `/opt/glow-meta-assurance-factory` and `/opt/glow-meta-assurance-host` to the Founder-approved `main` SHAs; run `npm run verify:boundary`.
+4. Start `glow-meta-assurance-core` (which idempotently adds `db_state_meta` + 24 DML triggers while preserving 100% of existing jobs, publications, `reviewer_receipts`, `usage_events`, `audit_events`, tenants, accounts, and sessions), then start `glow-meta-assurance-host`.
+5. Immediately take the first post-upgrade `backup-common-cut` (initializing the independent HMAC anchor), run `verify-common-cut`, `verify-live-common-cut`, and `npm run smoke`.
+6. **Controlled Rollback (if cutover fails before external traffic):**
    ```bash
-   sudo systemctl stop glow-meta-assurance-host glow-meta-assurance-core
+   systemctl stop glow-meta-assurance-host glow-meta-assurance-core
    git -C /opt/glow-meta-assurance-factory checkout <previous_sha>
    git -C /opt/glow-meta-assurance-host checkout <previous_sha>
-   ./ops/backup_and_rollback.sh restore --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 --backup <verified_backup>
-   sudo systemctl start glow-meta-assurance-core glow-meta-assurance-host
+   ./ops/backup_and_rollback.sh restore --db /var/lib/glow-gmaf/gmaf_ops.sqlite3 --backup <verified_pre_upgrade_backup>
+   systemctl start glow-meta-assurance-core glow-meta-assurance-host
    npm run smoke
    ```
+   *(Never roll back a live post-cutover DB across active consumed F001 nonces; restore only via `restore-common-cut` / `recover-common-cut` or controlled epoch recovery.)*
 
 ## 8. Customer Onboarding, Plan Activation & Billing Gate
-1. **Provision Tenant & Workspace Root (Private Core):** Every tenant starts default-deny (`allowed_roots: []`). Provision an isolated absolute directory owned by `glow-gmaf` and assign one plan from `PLAN_CATALOG.json`:
-   - `glow_code_pro` (Glow Code only, 50 jobs/day, 3 concurrent)
-   - `ai_assurance_team` (AI Assurance only, 25 jobs/day, 2 concurrent)
-   - `pilot_combined` (Glow Code + AI Assurance, 100 jobs/day, 5 concurrent)
-2. **Create Accounts & Roles:** Assign `customer`, `reviewer` (enroll Ed25519 public key in Private Core `reviewer_registry` for K02), or `issuer` (out-of-band F001 admission submitter).
-3. **Usage & Billing Enablement Preconditions:** Usage metering (`usage_events`, 1 row per job `UNIQUE(job_id)`) and estimated unit cost tracking are active while `GLOW_BILLING_ENABLED=false`. Live payment collection MUST remain OFF until:
+1. **Provision Tenant & Workspace Root (Private Core):** Every tenant starts default-deny (`allowed_roots: []`). Provision an isolated non-overlapping `0700` absolute directory owned by `glow-gmaf` and assign one plan from `PLAN_CATALOG.json` (enforced limits: `daily_job_limit` & `max_concurrent_jobs`; `monthly_job_quota` & `retention_days` are `PROPOSED_NOT_ENFORCED`):
+   - `free_trial` (Glow Code + AI Assurance, `10` jobs/day, `2` concurrent)
+   - `pilot_combined` (Glow Code + AI Assurance, `40` jobs/day, `4` concurrent)
+   - `glow_code_pro` (Glow Code only, `200` jobs/day, `8` concurrent)
+   - `ai_assurance_pro` (AI Assurance only, `100` jobs/day, `6` concurrent)
+   - `assurance_suite_bundle` (Glow Code + AI Assurance, `500` jobs/day, `12` concurrent)
+2. **Create Accounts & Roles:** Assign `customer`, `reviewer` (enroll Ed25519 public key in Private Core `reviewer_registry` for K02 / Glow Code review), or `issuer` (out-of-band F001 admission submitter).
+3. **Usage & Billing Enablement Preconditions:** Usage metering (`usage_events`, 1 row per job `UNIQUE(job_id)`) is active while `GLOW_BILLING_ENABLED=false` (`provider_api_cost_usd = 0.0` only with offline receipt; `total_cost_usd = UNKNOWN`). Live payment collection MUST remain OFF until:
    - Founder signs off commercial pricing, refund/SLA terms, and payment adapter provider;
    - Legal/tax invoice records and payment webhook idempotency tests are independently audited.
 

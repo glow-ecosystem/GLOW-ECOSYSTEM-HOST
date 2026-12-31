@@ -1074,10 +1074,20 @@ s.close()
   const lPath = path.join(ccLedgerDir, "ai_wf_ledger.json");
   const cPath = path.join(ccCkptDir, "ai_wf_ckpt.json");
   const writeStorePair = (seq, head) => {
-    const lRaw = JSON.stringify({ schema_version: "gmaf-nonce-ledger-v4", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq, consumed_head_hash: head, consumed: { [`j${seq}::n${seq}`]: {} } });
-    fs.writeFileSync(lPath, lRaw, "utf8");
-    const lSha = crypto.createHash("sha256").update(Buffer.from(lRaw, "utf8")).digest("hex");
-    fs.writeFileSync(cPath, JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq, consumed_head_hash: head, ledger_sha256: lSha }), "utf8");
+    const ledgerObj = {
+      consumed: { [`j${seq}::n${seq}`]: {} },
+      consumed_head_hash: head,
+      consumer_config_sha256: cfgSha,
+      epoch: 1,
+      replay_namespace: "gmaf.test.cc.v1",
+      schema_version: "gmaf-nonce-ledger-v4",
+      seq,
+    };
+    const lCanon = JSON.stringify(ledgerObj);
+    const lPretty = JSON.stringify(ledgerObj, null, 2) + "\n";
+    fs.writeFileSync(lPath, lPretty, "utf8");
+    const lSha = crypto.createHash("sha256").update(Buffer.from(lCanon, "utf8")).digest("hex");
+    fs.writeFileSync(cPath, JSON.stringify({ schema_version: "gmaf-continuity-checkpoint-v2", replay_namespace: "gmaf.test.cc.v1", consumer_config_sha256: cfgSha, epoch: 1, seq, consumed_head_hash: head, ledger_sha256: lSha }, null, 2) + "\n", "utf8");
   };
   const commonAnchorArgs = ["--anchor-file", ccAnchor, "--anchor-key-file", ccAnchorKeyFile];
   const expectHold = (args, expectedCode, extraEnv = {}) => {

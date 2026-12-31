@@ -329,6 +329,7 @@ def _load_store_file(path: Path, kind: str, rel: str) -> tuple[dict, bytes, str]
     except Exception as exc:
         _hold("LIVE_STORE_CORRUPTED", f"failed reading/parsing {kind} {rel}: {type(exc).__name__}")
     meta = _validate_store_doc(doc, kind, rel)
+    meta["canonical_sha256"] = hashlib.sha256(_canon_bytes(doc)).hexdigest()
     return meta, raw, hashlib.sha256(raw).hexdigest()
 
 
@@ -571,7 +572,7 @@ def _verify_bundle(bdir: Path) -> tuple[dict, str]:
             or c_meta["consumed_head_hash"] != st["consumed_head_hash"]
         ):
             _hold("COMMON_CUT_PARITY_MISMATCH", f"ledger/checkpoint metadata mismatch for {st['replay_namespace']}")
-        if c_meta["ledger_sha256"] is not None and c_meta["ledger_sha256"] != l_sha:
+        if c_meta["ledger_sha256"] is not None and c_meta["ledger_sha256"] not in (l_meta["canonical_sha256"], l_sha):
             _hold("COMMON_CUT_CHECKPOINT_LEDGER_SHA_MISMATCH", f"checkpoint ledger_sha256 mismatch for {st['replay_namespace']}")
     return man, actual_man_sha
 
@@ -631,7 +632,7 @@ def _verify_live_parity(
                 or lm["consumed_head_hash"] != cm["consumed_head_hash"]
             ):
                 _hold("LIVE_LEDGER_CHECKPOINT_DIVERGENCE", f"live ledger vs checkpoint divergence for {ns}")
-            if cm["ledger_sha256"] is not None and cm["ledger_sha256"] != lm["file_sha256"]:
+            if cm["ledger_sha256"] is not None and cm["ledger_sha256"] not in (lm["canonical_sha256"], lm["file_sha256"]):
                 _hold("LIVE_LEDGER_CHECKPOINT_DIVERGENCE", f"live checkpoint ledger_sha256 != live ledger SHA for {ns}")
             if am is not None:
                 _check_store_not_regressed(am, lm, f"anchor[{ns}]")
