@@ -337,6 +337,7 @@ export function createHostServer(config) {
         if (!core.ok || !sandboxReady || maintBlocked) {
           return sendJson(res, 503, {
             status: coreResponded ? "HOLD" : "degraded",
+            canonical_repository: "glow-ecosystem/GLOW-ECOSYSTEM-HOST",
             platform_host: "glowrivia-host",
             host_service: "glow-meta-assurance-host",
             core_reachable: coreResponded,
@@ -352,6 +353,7 @@ export function createHostServer(config) {
         }
         return sendJson(res, 200, {
           status: "ok",
+          canonical_repository: "glow-ecosystem/GLOW-ECOSYSTEM-HOST",
           platform_host: "glowrivia-host",
           host_service: "glow-meta-assurance-host",
           api_version: "v1",

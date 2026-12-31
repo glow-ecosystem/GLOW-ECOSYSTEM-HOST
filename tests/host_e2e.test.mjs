@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { loadConfig } from "../src/config.mjs";
 import { createHostServer } from "../src/server.mjs";
@@ -1304,28 +1305,82 @@ s.close()
     }
   }
 
-  // 11. GLOWRIVIA-HOST V1 single-source catalog, modular UI/adapter separation & fail-closed guards
+  // 11. GLOW-ECOSYSTEM-HOST (Glowrivia.io) single-source catalog <-> API <-> UI consistency & fail-closed guards
+  const rawCatalogFile = JSON.parse(
+    fs.readFileSync(path.join(hostRoot, "contracts", "glowrivia_product_catalog_v1.json"), "utf8")
+  );
+  const rawManifestFile = JSON.parse(fs.readFileSync(path.join(hostRoot, "PUBLIC_EXPORT_MANIFEST.json"), "utf8"));
   const catResp = await fetch(`${hostUrl}/api/v1/catalog`);
   assert.equal(catResp.status, 200);
   const catJson = await catResp.json();
   const catRaw = JSON.stringify(catJson);
+  assert.equal(rawManifestFile.repository, "glow-ecosystem/GLOW-ECOSYSTEM-HOST");
+  assert.equal(rawManifestFile.allowed_files.length, 42);
   assert.equal(catJson.platform.brand, "Glowrivia.io");
+  assert.equal(catJson.platform.canonical_repository, "glow-ecosystem/GLOW-ECOSYSTEM-HOST");
+  assert.equal(catJson.platform.repository_id, 1411525405);
   assert.equal(catJson.platform.host_identity, "glowrivia-host");
+  assert.equal(catJson.platform.compat_host_service, "glow-meta-assurance-host");
   assert.equal(catJson.platform.billing_enabled, false);
   // Zero internal upstream URL/port/path leaks in public catalog
   assert.ok(!/127\.0\.0\.1|localhost|8788|\/glow\/|\/home\/vernon/i.test(catRaw), "public catalog must never leak internal upstream info");
+  // Exact category & product count parity between contract JSON and served /api/v1/catalog API
+  assert.deepEqual(
+    catJson.categories.map((c) => c.id),
+    ["ai_platform", "glow_studio", "production"],
+    "catalog must separate AI Platform, GLOW Studio, and Production"
+  );
+  assert.equal(catJson.products.length, rawCatalogFile.products.length);
 
   const catById = new Map(catJson.products.map((p) => [p.product_id, p]));
   assert.equal(catById.get("glow_code")?.executable, true);
+  assert.equal(catById.get("glow_code")?.hosting_plane, "GLOWRIVIA_ECOSYSTEM_HOST");
   assert.equal(catById.get("ai_assurance")?.executable, true);
+  assert.equal(catById.get("ai_assurance")?.hosting_plane, "GLOWRIVIA_ECOSYSTEM_HOST");
   assert.deepEqual(
     catById.get("glow_code").supported_domains.map((d) => d.id),
     ["video-factory", "saas-api-auth", "fintech-ledger", "data-etl"],
     "Glow Code domain dropdown must reflect frozen v01 4 real domains"
   );
-  for (const unconnectedId of ["godfather_capability", "post_production", "video", "web", "audio", "animation", "education"]) {
+
+  // GLOW Studio (3 tools: post_production, audio, animation) & Video belong to dedicated HOSTs:
+  // directory-only, zero direct adapter, zero hardcoded unconfirmed domain links, fail-closed 501
+  for (const studioId of ["post_production", "audio", "animation"]) {
+    const item = catById.get(studioId);
+    assert.ok(item, `catalog must declare Studio tool ${studioId}`);
+    assert.equal(item.category, "glow_studio");
+    assert.equal(item.hosting_plane, "SEPARATE_STUDIO_HOST");
+    assert.equal(item.studio_group, "GLOW_STUDIO");
+    assert.equal(item.execution_status, "DEDICATED_HOST_DIRECTORY_ONLY");
+    assert.equal(item.executable, false, `${studioId} must never be directly executable on Glowrivia`);
+    assert.equal(item.domain_confirmed, false);
+    assert.equal(item.external_url, null, `${studioId} must not hardcode unconfirmed Studio domain link`);
+    assert.deepEqual(item.api_entrypoints, []);
+    const execBlock = await fetch(`${hostUrl}/api/v1/products/${studioId}/execute`, { method: "POST", body: "{}" });
+    assert.equal(execBlock.status, 501, `${studioId} execute must fail closed 501`);
+    const execBlockJson = await execBlock.json();
+    assert.equal(execBlockJson.error_code, "DEDICATED_HOST_NO_DIRECT_ADAPTER");
+    assert.equal(execBlockJson.hosting_plane, "SEPARATE_STUDIO_HOST");
+  }
+  const videoItem = catById.get("video");
+  assert.ok(videoItem, "catalog must declare Video");
+  assert.equal(videoItem.category, "production");
+  assert.equal(videoItem.hosting_plane, "SEPARATE_VIDEO_HOST");
+  assert.equal(videoItem.external_host_repo, "glow-ecosystem/GLOW-VIDEO-HOST");
+  assert.equal(videoItem.execution_status, "DEDICATED_HOST_DIRECTORY_ONLY");
+  assert.equal(videoItem.executable, false, "Video must stay on GLOW-VIDEO-HOST, not executable here");
+  assert.equal(videoItem.domain_confirmed, false);
+  assert.equal(videoItem.external_url, null, "Video must not hardcode unconfirmed domain link");
+  assert.deepEqual(videoItem.api_entrypoints, []);
+  const videoExecBlock = await fetch(`${hostUrl}/api/v1/products/video/execute`, { method: "POST", body: "{}" });
+  assert.equal(videoExecBlock.status, 501);
+  assert.equal((await videoExecBlock.json()).error_code, "DEDICATED_HOST_NO_DIRECT_ADAPTER");
+
+  // Unconnected Glowrivia ecosystem tools remain NOT_CONNECTED / 501 PRODUCT_NOT_CONNECTED
+  for (const unconnectedId of ["godfather_capability", "web", "education"]) {
     const item = catById.get(unconnectedId);
     assert.ok(item, `catalog must declare ${unconnectedId}`);
+    assert.equal(item.hosting_plane, "GLOWRIVIA_ECOSYSTEM_HOST");
     assert.equal(item.executable, false, `${unconnectedId} must not be executable`);
     assert.equal(item.execution_status, "NOT_CONNECTED");
     const execBlock = await fetch(`${hostUrl}/api/v1/products/${unconnectedId}/execute`, { method: "POST", body: "{}" });
@@ -1333,6 +1388,21 @@ s.close()
     const execBlockJson = await execBlock.json();
     assert.equal(execBlockJson.error_code, "PRODUCT_NOT_CONNECTED");
   }
+
+  // Zero unintended execution routes leaking to Video / Studio / Auto on Ecosystem HOST
+  // Verify BOTH unauthenticated (401 AUTH_REQUIRED) AND authenticated (404 ROUTE_NOT_ALLOWED past auth middleware)
+  for (const forbiddenRoute of ["/api/v1/video-post/jobs", "/api/v1/hau-ky/projects", "/api/v1/studio/jobs", "/api/v1/auto/jobs"]) {
+    const unauthR = await fetch(`${hostUrl}${forbiddenRoute}`, { method: "POST", body: "{}" });
+    assert.equal(unauthR.status, 401, `unauthenticated ${forbiddenRoute} must return 401`);
+    const authR = await fetch(`${hostUrl}${forbiddenRoute}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${bodyB.access_token}` },
+      body: "{}",
+    });
+    assert.equal(authR.status, 404, `authenticated ${forbiddenRoute} must fail closed 404 ROUTE_NOT_ALLOWED (got ${authR.status})`);
+    assert.equal((await authR.json()).error_code, "ROUTE_NOT_ALLOWED");
+  }
+
   // Auto is internal-only: absent from public executable list, blocked 403 on execute
   assert.ok(!catById.has("auto"), "Auto must not appear as a public catalog product");
   assert.equal(catJson.internal_only_policy.products[0].product_id, "auto");
@@ -1346,15 +1416,46 @@ s.close()
   assert.equal(gcExecGuard.status, 400);
   assert.equal((await gcExecGuard.json()).error_code, "USE_CANONICAL_PRODUCT_ENDPOINT");
 
+  // UI catalog_view.js consistency: Video & 3 Studio tools render ZERO execute button and ZERO external link when unconfirmed
+  const { renderStaticToolPage, renderCatalogPage } = await import(
+    pathToFileURL(path.join(hostRoot, "public", "modules", "catalog_view.js")).href
+  );
+  const origDoc = globalThis.document;
+  try {
+    const nodes = {
+      staticToolCard: { innerHTML: "" },
+      catalogContainer: { innerHTML: "" },
+      internalPolicyBanner: { innerHTML: "" },
+    };
+    globalThis.document = { getElementById: (id) => nodes[id] || null };
+    renderCatalogPage(catJson);
+    assert.ok(nodes.catalogContainer.innerHTML.includes("GLOW Studio"));
+    assert.ok(nodes.catalogContainer.innerHTML.includes("Hậu Kỳ Một Chạm"));
+    assert.ok(nodes.catalogContainer.innerHTML.includes("Audio Factory"));
+    assert.ok(nodes.catalogContainer.innerHTML.includes("Animation Factory"));
+    assert.ok(nodes.internalPolicyBanner.innerHTML.includes("INTERNAL_ONLY"));
+    for (const dedicatedId of ["post_production", "audio", "animation", "video"]) {
+      nodes.staticToolCard.innerHTML = "";
+      renderStaticToolPage(catById.get(dedicatedId));
+      const html = nodes.staticToolCard.innerHTML;
+      assert.ok(!/<button\b/i.test(html), `${dedicatedId} static page must have ZERO execute button`);
+      assert.ok(!/https?:\/\//i.test(html), `${dedicatedId} static page must have ZERO unconfirmed external URL`);
+    }
+  } finally {
+    globalThis.document = origDoc;
+  }
+
   // Modular UI assets & SPA tool pages serve cleanly with strict CSP
-  for (const uiPath of ["/catalog", "/tools/glow-code", "/tools/video", "/modules/catalog_view.js", "/modules/glow_code_view.js", "/modules/ai_assurance_view.js"]) {
+  for (const uiPath of ["/catalog", "/tools/glow-code", "/tools/video", "/tools/post-production", "/tools/audio", "/tools/animation", "/modules/catalog_view.js", "/modules/glow_code_view.js", "/modules/ai_assurance_view.js"]) {
     const r = await fetch(`${hostUrl}${uiPath}`);
     assert.equal(r.status, 200, `UI asset/route ${uiPath} must return 200`);
     assert.ok(r.headers.get("content-security-policy"), `CSP required on ${uiPath}`);
   }
   const hCheck = await (await fetch(`${hostUrl}/api/v1/health`)).json();
+  assert.equal(hCheck.canonical_repository, "glow-ecosystem/GLOW-ECOSYSTEM-HOST");
   assert.equal(hCheck.platform_host, "glowrivia-host");
   assert.equal(hCheck.host_service, "glow-meta-assurance-host");
+  assert.equal(hCheck.billing_enabled, false);
 
   // Validate ops/Caddyfile.example uses valid Caddy v2 TLS 1.3 block syntax, port 8792 & X-GLOW-Ingress-Auth
   const caddyTxt = fs.readFileSync(path.join(hostRoot, "ops", "Caddyfile.example"), "utf8");

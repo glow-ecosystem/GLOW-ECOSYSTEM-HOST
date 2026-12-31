@@ -1,6 +1,8 @@
 {
   "schema_version": "glow-public-export-manifest-v1",
-  "repository": "glow-ecosystem/GLOW-META-ASSURANCE-HOST",
+  "repository": "glow-ecosystem/GLOW-ECOSYSTEM-HOST",
+  "former_repository": "glow-ecosystem/GLOW-META-ASSURANCE-HOST",
+  "repository_id": 1411525405,
   "runtime_policy": {
     "node_min_major": 24,
     "external_npm_dependencies_allowed": 0,

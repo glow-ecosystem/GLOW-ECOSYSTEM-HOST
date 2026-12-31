@@ -1,7 +1,7 @@
 {
   "name": "glow-meta-assurance-host",
   "version": "1.0.0-rc1",
-  "description": "Public zero-dependency GLOW HOST Web UI & API/MCP Gateway for GLOW Meta Assurance Factory (Glow Code + AI Assurance).",
+  "description": "Public zero-dependency Glowrivia.io Ecosystem HOST (canonical repo glow-ecosystem/GLOW-ECOSYSTEM-HOST; compat service glow-meta-assurance-host) Web UI & API/MCP Gateway.",
   "private": true,
   "type": "module",
   "engines": {

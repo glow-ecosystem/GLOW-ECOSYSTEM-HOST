@@ -1,6 +1,6 @@
-# GLOW Meta Assurance HOST (`GLOW-META-ASSURANCE-HOST`)
+# Glowrivia.io Ecosystem HOST (`glow-ecosystem/GLOW-ECOSYSTEM-HOST`)
 
-Public, zero-dependency **Node.js 24** Web UI & API/MCP Gateway for **GLOW Meta Assurance Factory (GMAF)** — unifying **Glow Code** and **AI Assurance** behind a single GLOW account, tenant isolation, plan/quota enforcement, and signed private-core communication.
+Public, zero-dependency **Node.js 24** Web UI & API/MCP Gateway for **Glowrivia.io** (canonical repo `glow-ecosystem/GLOW-ECOSYSTEM-HOST`, Repo ID `1411525405`, formerly `glow-ecosystem/GLOW-META-ASSURANCE-HOST`; runtime identity `glowrivia-host` with backward-compatible service identity `glow-meta-assurance-host`) — serving Core-backed **Glow Code** and **GLOW AI Assurance** directly while presenting dedicated **GLOW Video HOST** (`GLOW-VIDEO-HOST`) and **GLOW Studio** (`Hậu Kỳ Một Chạm`, `Audio Factory`, `Animation Factory`) truthfully as separate-HOST ecosystem directory entries without direct adapters or unconfirmed external links.
 
 ## Architecture (GLOW HOST Hybrid Formula v1 Candidate)
 
@@ -8,7 +8,7 @@ Public, zero-dependency **Node.js 24** Web UI & API/MCP Gateway for **GLOW Meta 
 Customer (Browser / CLI / MCP Client)
         │  HTTPS (Edge TLS) + HttpOnly Session / Bearer Token + CSRF
         ▼
-GLOW-META-ASSURANCE-HOST (Public Repo · Node 24 stdlib · 0 npm deps)
+GLOW-ECOSYSTEM-HOST / Glowrivia.io (Public Repo · Node 24 stdlib · 0 npm deps)
         │  Private Loopback / mTLS · HMAC-SHA256 Signed · Egress Redacted
         ▼
 GLOW-META-ASSURANCE-FACTORY (Private Core · SQLite WAL Queue & Workers)

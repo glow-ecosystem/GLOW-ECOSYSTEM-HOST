@@ -1,6 +1,6 @@
-# GLOW-META-ASSURANCE-HOST Security Boundary
+# GLOW-ECOSYSTEM-HOST (Glowrivia.io) Security Boundary
 
-`PUBLIC HOST != PRIVATE FACTORY CORE`
+`PUBLIC HOST != PRIVATE FACTORY CORE` · `GLOW-ECOSYSTEM-HOST != GLOW-VIDEO-HOST != GLOW STUDIO HOST`
 
 ## Architectural Law
 This public repository contains **only** the public-safe customer UI, API/MCP gateway adapter, static commercial plan catalog, versioned contract schemas, boundary verifier, and staging integration tests.

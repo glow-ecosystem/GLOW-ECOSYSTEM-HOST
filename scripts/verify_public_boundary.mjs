@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Fail-closed Public Boundary & Hygiene Verifier for GLOW-META-ASSURANCE-HOST.
+ * Fail-closed Public Boundary & Hygiene Verifier for GLOW-ECOSYSTEM-HOST (Glowrivia.io).
  * Enforces:
  * 1. Exact allowlist parity with PUBLIC_EXPORT_MANIFEST.json (zero undeclared files).
  * 2. Zero external npm dependencies / node_modules.
  * 3. Zero private GMAF core code, private keys, live tokens, or hardcoded internal workstation paths.
  * 4. Billing hard-locked to false across public config and catalog.
+ * 5. Single-source ecosystem catalog invariants: canonical repo identity, zero direct adapters or
+ *    unconfirmed hardcoded links for Video/Studio dedicated HOSTs, and Auto strictly INTERNAL_ONLY.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -68,6 +70,49 @@ if (Object.keys(pkg.dependencies || {}).length > 0 || Object.keys(pkg.devDepende
 const catalog = JSON.parse(fs.readFileSync(path.join(ROOT, "PLAN_CATALOG.json"), "utf8"));
 if (catalog.billing_enabled !== false || (catalog.plans || []).some((p) => p.billing_enabled !== false)) {
   findings.push({ code: "BILLING_MUST_BE_DISABLED", path: "PLAN_CATALOG.json", msg: "billing_enabled must remain false" });
+}
+
+// Check single-source product catalog invariants (canonical repo, billing OFF, Studio/Video separation, Auto internal-only)
+const productCatalog = JSON.parse(fs.readFileSync(path.join(ROOT, "contracts", "glowrivia_product_catalog_v1.json"), "utf8"));
+if (productCatalog.platform?.canonical_repository !== manifest.repository) {
+  findings.push({
+    code: "CANONICAL_REPO_MISMATCH",
+    path: "contracts/glowrivia_product_catalog_v1.json",
+    msg: `catalog canonical_repository (${productCatalog.platform?.canonical_repository}) != manifest repository (${manifest.repository})`,
+  });
+}
+if (productCatalog.platform?.billing_enabled !== false) {
+  findings.push({
+    code: "BILLING_MUST_BE_DISABLED",
+    path: "contracts/glowrivia_product_catalog_v1.json",
+    msg: "product catalog billing_enabled must remain false",
+  });
+}
+const dedicatedPlanes = new Set(["SEPARATE_STUDIO_HOST", "SEPARATE_VIDEO_HOST"]);
+for (const prod of productCatalog.products || []) {
+  if (prod.product_id === "auto") {
+    findings.push({
+      code: "AUTO_MUST_BE_INTERNAL_ONLY",
+      path: "contracts/glowrivia_product_catalog_v1.json",
+      msg: "auto must never appear in public products[]",
+    });
+  }
+  if (dedicatedPlanes.has(prod.hosting_plane)) {
+    if (prod.executable === true || prod.adapter_id) {
+      findings.push({
+        code: "DEDICATED_HOST_DIRECT_ADAPTER_FORBIDDEN",
+        path: "contracts/glowrivia_product_catalog_v1.json",
+        msg: `${prod.product_id} (${prod.hosting_plane}) must not register direct adapter or executable=true on Glowrivia`,
+      });
+    }
+    if (prod.domain_confirmed !== true && prod.external_url) {
+      findings.push({
+        code: "UNCONFIRMED_EXTERNAL_LINK_FORBIDDEN",
+        path: "contracts/glowrivia_product_catalog_v1.json",
+        msg: `${prod.product_id} has hardcoded external_url while domain_confirmed !== true`,
+      });
+    }
+  }
 }
 
 // Scan every public file for forbidden secrets, private keys, internal workstation paths, or core code leaks

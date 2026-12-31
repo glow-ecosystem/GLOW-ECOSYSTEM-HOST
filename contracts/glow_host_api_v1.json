@@ -1,9 +1,11 @@
 {
   "schema_version": "glow-host-api-contract-v1",
   "api_version": "v1",
+  "canonical_repository": "glow-ecosystem/GLOW-ECOSYSTEM-HOST",
+  "repository_id": 1411525405,
   "platform_host": "glowrivia-host",
   "compat_host_service": "glow-meta-assurance-host",
-  "architecture": "Customer -> Public Glowrivia Host (Node 24 stdlib · Shared Gateway + Isolated Product Adapters) -> Signed HMAC Hop -> Private Factory Core -> Durable WAL Queue/Worker",
+  "architecture": "Customer -> Public Glowrivia.io Ecosystem Host (glow-ecosystem/GLOW-ECOSYSTEM-HOST · Node 24 stdlib · Shared Gateway + Isolated Product Adapters) -> Signed HMAC Hop -> Private Factory Core -> Durable WAL Queue/Worker",
   "identity_hierarchy": "Account -> Organization/Tenant -> Role -> Entitlement(product/feature) -> Plan/Quota (Core Sole Authority)",
   "auth_mechanisms": [
     "Encrypted HttpOnly SameSite=Strict host-only session cookie + X-CSRF-Token header (Web UI)",
@@ -57,7 +59,7 @@
     "404": "JOB_OR_PRODUCT_NOT_FOUND_OR_CROSS_TENANT",
     "423": "ACCOUNT_LOCKED",
     "429": "QUOTA_OR_CONCURRENCY_LIMIT_EXCEEDED",
-    "501": "PRODUCT_NOT_CONNECTED",
+    "501": "PRODUCT_NOT_CONNECTED_OR_DEDICATED_HOST_NO_DIRECT_ADAPTER",
     "503": "CORE_UNAVAILABLE_DEGRADED"
   }
 }
