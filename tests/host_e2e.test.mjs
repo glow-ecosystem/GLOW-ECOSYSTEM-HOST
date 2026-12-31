@@ -1305,7 +1305,7 @@ s.close()
     }
   }
 
-  // 11. GLOW-ECOSYSTEM-HOST (Glowrivia.io) single-source catalog <-> API <-> UI consistency & fail-closed guards
+  // 11. GLOW-ECOSYSTEM-HOST (Glowrivia.io) single-source catalog <-> API <-> UI consistency & strict public projection
   const rawCatalogFile = JSON.parse(
     fs.readFileSync(path.join(hostRoot, "contracts", "glowrivia_product_catalog_v1.json"), "utf8")
   );
@@ -1316,14 +1316,35 @@ s.close()
   const catRaw = JSON.stringify(catJson);
   assert.equal(rawManifestFile.repository, "glow-ecosystem/GLOW-ECOSYSTEM-HOST");
   assert.equal(rawManifestFile.allowed_files.length, 42);
+  assert.equal(rawCatalogFile.platform.canonical_repository, "glow-ecosystem/GLOW-ECOSYSTEM-HOST");
+  assert.equal(rawCatalogFile.platform.repository_id, 1411525405);
+  assert.equal(rawCatalogFile.platform.compat_host_service, "glow-meta-assurance-host");
+
+  // Strict public catalog projection: ZERO internal_only_policy, ZERO Auto, ZERO internal repo/adapter metadata
+  assert.deepEqual(
+    Object.keys(catJson).sort(),
+    ["categories", "platform", "products", "schema_version"],
+    "public /api/v1/catalog must expose only minimal public top-level keys"
+  );
+  assert.equal(catJson.internal_only_policy, undefined, "internal_only_policy must NEVER be projected to public catalog API");
+  assert.deepEqual(
+    Object.keys(catJson.platform).sort(),
+    ["billing_enabled", "brand", "host_identity", "manifesto_pillars", "release_stage", "tagline"],
+    "public /api/v1/catalog platform must omit internal repo/compat metadata"
+  );
   assert.equal(catJson.platform.brand, "Glowrivia.io");
-  assert.equal(catJson.platform.canonical_repository, "glow-ecosystem/GLOW-ECOSYSTEM-HOST");
-  assert.equal(catJson.platform.repository_id, 1411525405);
   assert.equal(catJson.platform.host_identity, "glowrivia-host");
-  assert.equal(catJson.platform.compat_host_service, "glow-meta-assurance-host");
   assert.equal(catJson.platform.billing_enabled, false);
-  // Zero internal upstream URL/port/path leaks in public catalog
-  assert.ok(!/127\.0\.0\.1|localhost|8788|\/glow\/|\/home\/vernon/i.test(catRaw), "public catalog must never leak internal upstream info");
+  assert.equal(catJson.platform.canonical_repository, undefined);
+  assert.equal(catJson.platform.repository_id, undefined);
+  assert.equal(catJson.platform.compat_host_service, undefined);
+  // Zero internal upstream, policy, Auto, or repo slug leaks in public catalog payload
+  assert.ok(
+    !/127\.0\.0\.1|localhost|8788|\/glow\/|\/home\/vernon|\binternal_only_policy\b|\binternal_only\b|\bglow auto\b|\bauto\b|glow-video-host|glow-ecosystem-host|glow-meta-assurance-host|1411525405/i.test(
+      catRaw
+    ),
+    "public catalog payload must never leak Auto, internal_only_policy, repo slugs, or internal upstream info"
+  );
   // Exact category & product count parity between contract JSON and served /api/v1/catalog API
   assert.deepEqual(
     catJson.categories.map((c) => c.id),
@@ -1331,6 +1352,11 @@ s.close()
     "catalog must separate AI Platform, GLOW Studio, and Production"
   );
   assert.equal(catJson.products.length, rawCatalogFile.products.length);
+  for (const pubProd of catJson.products) {
+    assert.equal(pubProd.adapter_id, undefined, `public product ${pubProd.product_id} must omit adapter_id`);
+    assert.equal(pubProd.external_host_repo, undefined, `public product ${pubProd.product_id} must omit external_host_repo`);
+    assert.equal(pubProd.studio_group, undefined, `public product ${pubProd.product_id} must omit studio_group`);
+  }
 
   const catById = new Map(catJson.products.map((p) => [p.product_id, p]));
   assert.equal(catById.get("glow_code")?.executable, true);
@@ -1350,7 +1376,6 @@ s.close()
     assert.ok(item, `catalog must declare Studio tool ${studioId}`);
     assert.equal(item.category, "glow_studio");
     assert.equal(item.hosting_plane, "SEPARATE_STUDIO_HOST");
-    assert.equal(item.studio_group, "GLOW_STUDIO");
     assert.equal(item.execution_status, "DEDICATED_HOST_DIRECTORY_ONLY");
     assert.equal(item.executable, false, `${studioId} must never be directly executable on Glowrivia`);
     assert.equal(item.domain_confirmed, false);
@@ -1366,9 +1391,8 @@ s.close()
   assert.ok(videoItem, "catalog must declare Video");
   assert.equal(videoItem.category, "production");
   assert.equal(videoItem.hosting_plane, "SEPARATE_VIDEO_HOST");
-  assert.equal(videoItem.external_host_repo, "glow-ecosystem/GLOW-VIDEO-HOST");
   assert.equal(videoItem.execution_status, "DEDICATED_HOST_DIRECTORY_ONLY");
-  assert.equal(videoItem.executable, false, "Video must stay on GLOW-VIDEO-HOST, not executable here");
+  assert.equal(videoItem.executable, false, "Video must stay on dedicated Video HOST, not executable here");
   assert.equal(videoItem.domain_confirmed, false);
   assert.equal(videoItem.external_url, null, "Video must not hardcode unconfirmed domain link");
   assert.deepEqual(videoItem.api_entrypoints, []);
@@ -1403,10 +1427,8 @@ s.close()
     assert.equal((await authR.json()).error_code, "ROUTE_NOT_ALLOWED");
   }
 
-  // Auto is internal-only: absent from public executable list, blocked 403 on execute
+  // Auto is strictly internal-only: absent from public catalog payload AND blocked 403 server-side on execute
   assert.ok(!catById.has("auto"), "Auto must not appear as a public catalog product");
-  assert.equal(catJson.internal_only_policy.products[0].product_id, "auto");
-  assert.equal(catJson.internal_only_policy.products[0].visibility, "INTERNAL_ONLY");
   const autoExec = await fetch(`${hostUrl}/api/v1/products/auto/execute`, { method: "POST", body: "{}" });
   assert.equal(autoExec.status, 403);
   assert.equal((await autoExec.json()).error_code, "INTERNAL_ONLY_PRODUCT");
@@ -1416,7 +1438,7 @@ s.close()
   assert.equal(gcExecGuard.status, 400);
   assert.equal((await gcExecGuard.json()).error_code, "USE_CANONICAL_PRODUCT_ENDPOINT");
 
-  // UI catalog_view.js consistency: Video & 3 Studio tools render ZERO execute button and ZERO external link when unconfirmed
+  // UI catalog_view.js consistency: Video & 3 Studio tools render ZERO execute button, ZERO external link when unconfirmed, and ZERO Auto/internal policy leakage
   const { renderStaticToolPage, renderCatalogPage } = await import(
     pathToFileURL(path.join(hostRoot, "public", "modules", "catalog_view.js")).href
   );
@@ -1425,7 +1447,6 @@ s.close()
     const nodes = {
       staticToolCard: { innerHTML: "" },
       catalogContainer: { innerHTML: "" },
-      internalPolicyBanner: { innerHTML: "" },
     };
     globalThis.document = { getElementById: (id) => nodes[id] || null };
     renderCatalogPage(catJson);
@@ -1433,13 +1454,14 @@ s.close()
     assert.ok(nodes.catalogContainer.innerHTML.includes("Hậu Kỳ Một Chạm"));
     assert.ok(nodes.catalogContainer.innerHTML.includes("Audio Factory"));
     assert.ok(nodes.catalogContainer.innerHTML.includes("Animation Factory"));
-    assert.ok(nodes.internalPolicyBanner.innerHTML.includes("INTERNAL_ONLY"));
+    assert.ok(!/INTERNAL_ONLY|\bGlow Auto\b|\bAuto\b|GLOW-VIDEO-HOST/i.test(nodes.catalogContainer.innerHTML));
     for (const dedicatedId of ["post_production", "audio", "animation", "video"]) {
       nodes.staticToolCard.innerHTML = "";
       renderStaticToolPage(catById.get(dedicatedId));
       const html = nodes.staticToolCard.innerHTML;
       assert.ok(!/<button\b/i.test(html), `${dedicatedId} static page must have ZERO execute button`);
       assert.ok(!/https?:\/\//i.test(html), `${dedicatedId} static page must have ZERO unconfirmed external URL`);
+      assert.ok(!/GLOW-VIDEO-HOST|hợp đồng nội bộ/i.test(html), `${dedicatedId} static page must omit internal repo/contract labels`);
     }
   } finally {
     globalThis.document = origDoc;

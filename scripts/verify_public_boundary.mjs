@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadProductRegistry } from "../src/adapters/registry.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -113,6 +114,52 @@ for (const prod of productCatalog.products || []) {
       });
     }
   }
+}
+
+// Verify live public catalog API projection omits internal_only_policy, Auto, and unnecessary internal metadata
+const { publicCatalogPayload, resolveExecuteGuard } = loadProductRegistry();
+if ("internal_only_policy" in publicCatalogPayload) {
+  findings.push({
+    code: "INTERNAL_POLICY_LEAKED_IN_PUBLIC_CATALOG",
+    path: "src/adapters/registry.mjs",
+    msg: "publicCatalogPayload must NOT expose internal_only_policy",
+  });
+}
+for (const forbiddenPlatKey of ["canonical_repository", "repository_id", "compat_host_service"]) {
+  if (forbiddenPlatKey in (publicCatalogPayload.platform || {})) {
+    findings.push({
+      code: "INTERNAL_PLATFORM_META_IN_PUBLIC_CATALOG",
+      path: "src/adapters/registry.mjs",
+      msg: `publicCatalogPayload.platform must NOT expose internal metadata key ${forbiddenPlatKey}`,
+    });
+  }
+}
+for (const pubProd of publicCatalogPayload.products || []) {
+  for (const forbiddenProdKey of ["adapter_id", "external_host_repo", "studio_group"]) {
+    if (forbiddenProdKey in pubProd) {
+      findings.push({
+        code: "INTERNAL_PRODUCT_META_IN_PUBLIC_CATALOG",
+        path: "src/adapters/registry.mjs",
+        msg: `publicCatalogPayload.products[${pubProd.product_id}] must NOT expose internal key ${forbiddenProdKey}`,
+      });
+    }
+  }
+}
+const pubCatalogRaw = JSON.stringify(publicCatalogPayload);
+if (/\binternal_only_policy\b|\binternal_only\b|\bglow auto\b|\bauto\b|glow-video-host|glow-ecosystem-host|glow-meta-assurance-host/i.test(pubCatalogRaw)) {
+  findings.push({
+    code: "INTERNAL_TERM_LEAKED_IN_PUBLIC_CATALOG",
+    path: "src/adapters/registry.mjs",
+    msg: "publicCatalogPayload contains forbidden internal policy/Auto/repo identifier strings",
+  });
+}
+const autoGuard = resolveExecuteGuard("auto");
+if (autoGuard.status !== 403 || autoGuard.body?.error_code !== "INTERNAL_ONLY_PRODUCT") {
+  findings.push({
+    code: "AUTO_INTERNAL_GUARD_BROKEN",
+    path: "src/adapters/registry.mjs",
+    msg: "server-side Auto internal-only guard must remain 403 INTERNAL_ONLY_PRODUCT",
+  });
 }
 
 // Scan every public file for forbidden secrets, private keys, internal workstation paths, or core code leaks

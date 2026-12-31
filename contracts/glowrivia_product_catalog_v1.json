@@ -41,7 +41,7 @@
     {
       "id": "glow_studio",
       "name": "GLOW Studio",
-      "description": "Hệ sinh thái media riêng (Hậu Kỳ Một Chạm, Audio Factory, Animation Factory) vận hành trên Studio HOST riêng; Video gọi qua hợp đồng nội bộ, không đăng ký adapter trực tiếp tại Glowrivia."
+      "description": "Hệ sinh thái media chuyên biệt gồm Hậu Kỳ Một Chạm, Audio Factory và Animation Factory vận hành trên Studio HOST riêng; không đăng ký adapter thực thi trực tiếp tại Glowrivia.io."
     },
     {
       "id": "production",
@@ -58,8 +58,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "GLOWRIVIA_ECOSYSTEM_HOST",
       "hosting_label": "Thực thi trực tiếp tại Glowrivia.io",
-      "studio_group": null,
-      "external_host_repo": null,
       "domain_confirmed": true,
       "external_url": null,
       "execution_status": "ACTIVE_ENFORCED",
@@ -94,8 +92,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "GLOWRIVIA_ECOSYSTEM_HOST",
       "hosting_label": "Thực thi trực tiếp tại Glowrivia.io",
-      "studio_group": null,
-      "external_host_repo": null,
       "domain_confirmed": true,
       "external_url": null,
       "execution_status": "ACTIVE_ENFORCED",
@@ -129,8 +125,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "GLOWRIVIA_ECOSYSTEM_HOST",
       "hosting_label": "Chưa đấu nối tại Glowrivia.io",
-      "studio_group": null,
-      "external_host_repo": null,
       "domain_confirmed": false,
       "external_url": null,
       "execution_status": "NOT_CONNECTED",
@@ -139,7 +133,7 @@
       "ui_route": "#/tools/godfather-capability",
       "api_entrypoints": [],
       "required_entitlement": null,
-      "summary": "Tầng kỷ luật tư duy 7 Golden Mindsets, Truth Guard và điều phối năng lực chuẩn GLOW. Hiện vận hành qua plugin/MCP cục bộ, chưa đấu nối thực thi công khai qua Glowrivia.io.",
+      "summary": "Tầng kỷ luật tư duy 7 Golden Mindsets, Truth Guard và điều phối năng lực chuẩn GLOW. Hiện vận hành cục bộ, chưa mở thực thi công khai qua Glowrivia.io.",
       "declared_gaps": [
         "Chưa mở cổng thực thi qua Glowrivia.io."
       ],
@@ -153,8 +147,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "SEPARATE_STUDIO_HOST",
       "hosting_label": "GLOW Studio HOST riêng (Giới thiệu hệ sinh thái)",
-      "studio_group": "GLOW_STUDIO",
-      "external_host_repo": null,
       "domain_confirmed": false,
       "external_url": null,
       "execution_status": "DEDICATED_HOST_DIRECTORY_ONLY",
@@ -163,10 +155,10 @@
       "ui_route": "#/tools/post-production",
       "api_entrypoints": [],
       "required_entitlement": null,
-      "summary": "Công cụ dựng hoàn thiện, chỉnh màu, phụ đề và xuất bản trong hệ sinh thái GLOW Studio. Vận hành trên Studio HOST riêng; Video gọi qua hợp đồng nội bộ và không đăng ký adapter thực thi trực tiếp trên Glowrivia.io.",
+      "summary": "Công cụ dựng hoàn thiện, chỉnh màu, phụ đề và xuất bản trong hệ sinh thái GLOW Studio. Vận hành trên Studio HOST riêng và không đăng ký adapter thực thi trực tiếp tại Glowrivia.io.",
       "declared_gaps": [
         "Thuộc hệ sinh thái GLOW Studio (Studio HOST riêng) — không đăng ký adapter hay nút thực thi trực tiếp tại Glowrivia.io.",
-        "Domain Studio chưa được Founder xác nhận nên chưa gắn liên kết ngoài."
+        "Domain Studio chưa được xác nhận nên chưa gắn liên kết ngoài."
       ],
       "claim_ceiling": "ECOSYSTEM_DIRECTORY_ONLY_SEPARATE_STUDIO_HOST"
     },
@@ -178,8 +170,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "SEPARATE_STUDIO_HOST",
       "hosting_label": "GLOW Studio HOST riêng (Giới thiệu hệ sinh thái)",
-      "studio_group": "GLOW_STUDIO",
-      "external_host_repo": null,
       "domain_confirmed": false,
       "external_url": null,
       "execution_status": "DEDICATED_HOST_DIRECTORY_ONLY",
@@ -188,10 +178,10 @@
       "ui_route": "#/tools/audio",
       "api_entrypoints": [],
       "required_entitlement": null,
-      "summary": "Nhà máy sản xuất âm thanh, giọng đọc, truyện audio và kiểm chuẩn âm học thuộc hệ sinh thái GLOW Studio. Vận hành trên Studio HOST riêng; Video gọi qua hợp đồng nội bộ và không đăng ký adapter trực tiếp trên Glowrivia.io.",
+      "summary": "Nhà máy sản xuất âm thanh, giọng đọc, truyện audio và kiểm chuẩn âm học thuộc hệ sinh thái GLOW Studio. Vận hành trên Studio HOST riêng và không đăng ký adapter thực thi trực tiếp tại Glowrivia.io.",
       "declared_gaps": [
         "Thuộc hệ sinh thái GLOW Studio (Studio HOST riêng) — không đăng ký adapter hay nút thực thi trực tiếp tại Glowrivia.io.",
-        "Domain Studio chưa được Founder xác nhận nên chưa gắn liên kết ngoài."
+        "Domain Studio chưa được xác nhận nên chưa gắn liên kết ngoài."
       ],
       "claim_ceiling": "ECOSYSTEM_DIRECTORY_ONLY_SEPARATE_STUDIO_HOST"
     },
@@ -203,8 +193,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "SEPARATE_STUDIO_HOST",
       "hosting_label": "GLOW Studio HOST riêng (Giới thiệu hệ sinh thái)",
-      "studio_group": "GLOW_STUDIO",
-      "external_host_repo": null,
       "domain_confirmed": false,
       "external_url": null,
       "execution_status": "DEDICATED_HOST_DIRECTORY_ONLY",
@@ -213,10 +201,10 @@
       "ui_route": "#/tools/animation",
       "api_entrypoints": [],
       "required_entitlement": null,
-      "summary": "Xưởng sản xuất hoạt hình 3D theo hợp đồng kịch bản, camera và kiểm định hình ảnh thuộc hệ sinh thái GLOW Studio. Vận hành trên Studio HOST riêng; Video gọi qua hợp đồng nội bộ và không đăng ký adapter trực tiếp trên Glowrivia.io.",
+      "summary": "Xưởng sản xuất hoạt hình 3D theo hợp đồng kịch bản, camera và kiểm định hình ảnh thuộc hệ sinh thái GLOW Studio. Vận hành trên Studio HOST riêng và không đăng ký adapter thực thi trực tiếp tại Glowrivia.io.",
       "declared_gaps": [
         "Thuộc hệ sinh thái GLOW Studio (Studio HOST riêng) — không đăng ký adapter hay nút thực thi trực tiếp tại Glowrivia.io.",
-        "Domain Studio chưa được Founder xác nhận nên chưa gắn liên kết ngoài."
+        "Domain Studio chưa được xác nhận nên chưa gắn liên kết ngoài."
       ],
       "claim_ceiling": "ECOSYSTEM_DIRECTORY_ONLY_SEPARATE_STUDIO_HOST"
     },
@@ -228,8 +216,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "SEPARATE_VIDEO_HOST",
       "hosting_label": "GLOW Video HOST chuyên biệt (Giới thiệu hệ sinh thái)",
-      "studio_group": null,
-      "external_host_repo": "glow-ecosystem/GLOW-VIDEO-HOST",
       "domain_confirmed": false,
       "external_url": null,
       "execution_status": "DEDICATED_HOST_DIRECTORY_ONLY",
@@ -238,10 +224,10 @@
       "ui_route": "#/tools/video",
       "api_entrypoints": [],
       "required_entitlement": null,
-      "summary": "Nhà máy sản xuất video chạy trên HOST chuyên biệt GLOW-VIDEO-HOST với đường thực thi, quyền, trạng thái và vòng đời riêng; kết nối bộ công cụ GLOW Studio qua hợp đồng nội bộ.",
+      "summary": "Nhà máy sản xuất video vận hành trên Video HOST chuyên biệt với đường thực thi, quyền, trạng thái và vòng đời riêng; không đăng ký adapter thực thi trực tiếp tại Glowrivia.io.",
       "declared_gaps": [
-        "Vận hành trên HOST chuyên biệt GLOW-VIDEO-HOST — không chuyển adapter Video hay mở nút thực thi trực tiếp trên Glowrivia.io.",
-        "Domain Video HOST chưa được Founder xác nhận nên chưa gắn liên kết ngoài."
+        "Vận hành trên Video HOST chuyên biệt — không chuyển adapter Video hay mở nút thực thi trực tiếp trên Glowrivia.io.",
+        "Domain Video HOST chưa được xác nhận nên chưa gắn liên kết ngoài."
       ],
       "claim_ceiling": "ECOSYSTEM_DIRECTORY_ONLY_SEPARATE_VIDEO_HOST"
     },
@@ -253,8 +239,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "GLOWRIVIA_ECOSYSTEM_HOST",
       "hosting_label": "Chưa đấu nối tại Glowrivia.io",
-      "studio_group": null,
-      "external_host_repo": null,
       "domain_confirmed": false,
       "external_url": null,
       "execution_status": "NOT_CONNECTED",
@@ -277,8 +261,6 @@
       "visibility": "PUBLIC",
       "hosting_plane": "GLOWRIVIA_ECOSYSTEM_HOST",
       "hosting_label": "Chưa đấu nối tại Glowrivia.io",
-      "studio_group": null,
-      "external_host_repo": null,
       "domain_confirmed": false,
       "external_url": null,
       "execution_status": "NOT_CONNECTED",
@@ -301,7 +283,7 @@
         "name": "Glow Auto",
         "visibility": "INTERNAL_ONLY",
         "executable": false,
-        "notice": "Dùng một lõi (đường độc lập tại Glowrivia và MCP nội bộ ở GLOW Studio) — hiện giữ INTERNAL_ONLY, chưa mở thực thi công khai cho đến khi có nghiệm thu riêng."
+        "notice": "Server-side internal-only guard only; never projected to public catalog API."
       }
     ]
   }

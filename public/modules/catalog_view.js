@@ -96,7 +96,6 @@ export function renderManifestoAndHomePreview(catalog) {
 
 export function renderCatalogPage(catalog) {
   const container = document.getElementById("catalogContainer");
-  const internalBanner = document.getElementById("internalPolicyBanner");
   if (!catalog || !container) return;
 
   const categories = catalog.categories || [];
@@ -147,19 +146,6 @@ export function renderCatalogPage(catalog) {
       </section>`;
     })
     .join("");
-
-  if (internalBanner) {
-    const internals = catalog.internal_only_policy?.products || [];
-    internalBanner.innerHTML = internals.length
-      ? `<strong>Chính sách nội bộ:</strong> ` +
-        internals
-          .map(
-            (i) =>
-              `<span class="pill pill-warn">${escapeHtml(i.name)} · INTERNAL_ONLY</span> ${escapeHtml(i.notice)}`
-          )
-          .join(" ")
-      : "";
-  }
 }
 
 export function renderStaticToolPage(product) {
@@ -176,15 +162,15 @@ export function renderStaticToolPage(product) {
 
   const boundaryNotice = dedicated
     ? product.hosting_plane === "SEPARATE_STUDIO_HOST"
-      ? `Sản phẩm này thuộc hệ sinh thái <strong>GLOW Studio</strong> (chạy trên <strong>Studio HOST riêng</strong>; Video gọi qua hợp đồng nội bộ). Glowrivia.io chỉ hiển thị đúng vị trí hệ sinh thái, <strong>không đăng ký adapter trực tiếp và không có nút thực thi tại đây</strong> (API trả <code>501 DEDICATED_HOST_NO_DIRECT_ADAPTER</code>). ${
+      ? `Sản phẩm này thuộc hệ sinh thái <strong>GLOW Studio</strong> (chạy trên <strong>Studio HOST riêng</strong>). Glowrivia.io chỉ hiển thị đúng vị trí hệ sinh thái, <strong>không đăng ký adapter trực tiếp và không có nút thực thi tại đây</strong> (API trả <code>501 DEDICATED_HOST_NO_DIRECT_ADAPTER</code>). ${
           confirmedExternalLink
-            ? "Domain đã được Founder xác nhận."
-            : "Domain Studio chưa được Founder xác nhận nên chưa gắn liên kết ngoài."
+            ? "Domain đã được xác nhận."
+            : "Domain Studio chưa được xác nhận nên chưa gắn liên kết ngoài."
         }`
-      : `Sản phẩm này vận hành trên <strong>HOST chuyên biệt <code>GLOW-VIDEO-HOST</code></strong> với đường thực thi, quyền, trạng thái và vòng đời riêng. Glowrivia.io chỉ giới thiệu vị trí hệ sinh thái, <strong>không chuyển adapter Video và không có nút thực thi tại đây</strong> (API trả <code>501 DEDICATED_HOST_NO_DIRECT_ADAPTER</code>). ${
+      : `Sản phẩm này vận hành trên <strong>Video HOST chuyên biệt</strong> với đường thực thi, quyền, trạng thái và vòng đời riêng. Glowrivia.io chỉ giới thiệu vị trí hệ sinh thái, <strong>không chuyển adapter Video và không có nút thực thi tại đây</strong> (API trả <code>501 DEDICATED_HOST_NO_DIRECT_ADAPTER</code>). ${
           confirmedExternalLink
-            ? "Domain đã được Founder xác nhận."
-            : "Domain Video HOST chưa được Founder xác nhận nên chưa gắn liên kết ngoài."
+            ? "Domain đã được xác nhận."
+            : "Domain Video HOST chưa được xác nhận nên chưa gắn liên kết ngoài."
         }`
     : `Công cụ này hiện <strong>chưa đấu nối</strong> vào Glowrivia.io nên nút thực thi bị khóa (API trả <code>501 PRODUCT_NOT_CONNECTED</code>). Host không tự cấp quyền và không công khai thông tin upstream nội bộ.`;
 

@@ -3,15 +3,16 @@
  *
  * Security & Plane Separation Invariants:
  * - Reads product definitions exclusively from `contracts/glowrivia_product_catalog_v1.json`.
- * - Separates shared gateway/UI concerns from per-product adapters.
+ * - Projects ONLY minimal customer-safe public catalog fields to `GET /api/v1/catalog`:
+ *   NEVER projects `internal_only_policy`, `auto`, repository metadata (`canonical_repository`,
+ *   `repository_id`, `compat_host_service`, `external_host_repo`), or internal adapter metadata.
+ * - Retains server-side fail-closed guards for internal-only products (`403 INTERNAL_ONLY_PRODUCT`),
+ *   dedicated-HOST directory products (`501 DEDICATED_HOST_NO_DIRECT_ADAPTER`), and
+ *   unconnected products (`501 PRODUCT_NOT_CONNECTED`).
  * - Direct execution adapters are strictly limited to Core-backed Glowrivia tools (`glow_code`, `ai_assurance`).
  * - Specialized dedicated-HOST products (`SEPARATE_VIDEO_HOST`, `SEPARATE_STUDIO_HOST`) are NEVER registered
  *   as direct execution adapters on Glowrivia and NEVER emit unconfirmed hardcoded external URLs.
- * - Never exposes internal upstream URLs, ports, hostnames, or filesystem paths.
  * - Never grants permissions or substitutes for Private Core RBAC/entitlements.
- * - Fails closed for internal-only products (`403 INTERNAL_ONLY_PRODUCT`),
- *   dedicated-HOST directory products (`501 DEDICATED_HOST_NO_DIRECT_ADAPTER`), and
- *   unconnected products (`501 PRODUCT_NOT_CONNECTED`).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -36,7 +37,7 @@ function sanitizeExternalUrl(rawUrl, domainConfirmed) {
   return trimmed;
 }
 
-// Explicitly allowlisted public fields to guarantee zero internal upstream metadata leakage
+// Strict minimal public projection: zero internal repo/adapter/policy metadata leakage
 function sanitizePublicProduct(raw) {
   const hostingPlane = String(raw.hosting_plane || "GLOWRIVIA_ECOSYSTEM_HOST");
   const isDedicatedExternalHost = DEDICATED_EXTERNAL_PLANES.has(hostingPlane);
@@ -57,8 +58,6 @@ function sanitizePublicProduct(raw) {
     visibility: String(raw.visibility || "PUBLIC"),
     hosting_plane: hostingPlane,
     hosting_label: String(raw.hosting_label || (isExecutable ? "Thực thi trực tiếp tại Glowrivia.io" : "Chưa đấu nối")),
-    studio_group: raw.studio_group ? String(raw.studio_group) : null,
-    external_host_repo: raw.external_host_repo ? String(raw.external_host_repo) : null,
     domain_confirmed: domainConfirmed,
     external_url: isDedicatedExternalHost ? sanitizeExternalUrl(raw.external_url, domainConfirmed) : null,
     execution_status: executionStatus,
@@ -78,24 +77,28 @@ function sanitizePublicProduct(raw) {
 
 export function loadProductRegistry() {
   const rawCatalog = JSON.parse(fs.readFileSync(CATALOG_PATH, "utf8"));
-  const publicProducts = (rawCatalog.products || [])
-    .filter((p) => String(p.visibility || "").toUpperCase() === "PUBLIC")
-    .map(sanitizePublicProduct);
+  // Server-side internal-only guard set (NEVER projected to public catalog API)
+  const internalIds = new Set(
+    ((rawCatalog.internal_only_policy && rawCatalog.internal_only_policy.products) || [])
+      .map((p) => String(p.product_id || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  // Fail-closed baseline invariant: `auto` is always guarded server-side even if omitted from JSON
+  internalIds.add("auto");
 
-  const internalProducts = ((rawCatalog.internal_only_policy && rawCatalog.internal_only_policy.products) || []).map((p) => ({
-    product_id: String(p.product_id),
-    name: String(p.name),
-    visibility: "INTERNAL_ONLY",
-    executable: false,
-    notice: String(p.notice || "Internal only."),
-  }));
+  const publicProducts = (rawCatalog.products || [])
+    .filter(
+      (p) =>
+        String(p.visibility || "").toUpperCase() === "PUBLIC" &&
+        !internalIds.has(String(p.product_id || "").trim().toLowerCase())
+    )
+    .map(sanitizePublicProduct);
 
   const byIdOrSlug = new Map();
   for (const p of publicProducts) {
     byIdOrSlug.set(p.product_id.toLowerCase(), p);
     byIdOrSlug.set(p.slug.toLowerCase(), p);
   }
-  const internalIds = new Set(internalProducts.map((p) => p.product_id.toLowerCase()));
 
   const allowedProductExactRoutes = new Set();
   const productJobSubmitRoutes = new Set();
@@ -104,14 +107,12 @@ export function loadProductRegistry() {
     for (const r of adapter.jobSubmitRoutes) productJobSubmitRoutes.add(r);
   }
 
+  // Strictly public-safe catalog API projection (zero internal_only_policy or internal repo metadata)
   const publicCatalogPayload = {
     schema_version: String(rawCatalog.schema_version || "glowrivia-product-catalog-v1"),
     platform: {
       brand: String(rawCatalog.platform?.brand || "Glowrivia.io"),
-      canonical_repository: String(rawCatalog.platform?.canonical_repository || "glow-ecosystem/GLOW-ECOSYSTEM-HOST"),
-      repository_id: Number(rawCatalog.platform?.repository_id || 1411525405),
       host_identity: String(rawCatalog.platform?.host_identity || "glowrivia-host"),
-      compat_host_service: String(rawCatalog.platform?.compat_host_service || "glow-meta-assurance-host"),
       tagline: String(rawCatalog.platform?.tagline || ""),
       billing_enabled: false,
       release_stage: String(rawCatalog.platform?.release_stage || "INVITE_PILOT_CANDIDATE"),
@@ -127,9 +128,6 @@ export function loadProductRegistry() {
       description: String(c.description),
     })),
     products: publicProducts,
-    internal_only_policy: {
-      products: internalProducts,
-    },
   };
 
   function validateAdapterGuards(pathname, method, parsedBody) {
