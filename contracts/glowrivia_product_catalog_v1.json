@@ -1,0 +1,243 @@
+{
+  "schema_version": "glowrivia-product-catalog-v1",
+  "platform": {
+    "brand": "Glowrivia.io",
+    "host_identity": "glowrivia-host",
+    "compat_host_service": "glow-meta-assurance-host",
+    "tagline": "Evidence-Governed AI & Production Platform",
+    "billing_enabled": false,
+    "release_stage": "INVITE_PILOT_CANDIDATE",
+    "manifesto_pillars": [
+      {
+        "id": "EVIDENCE_FIRST",
+        "title": "Sự thật & Bằng chứng trước tiên",
+        "summary": "Mọi kết luận kỹ thuật bám sát bằng chứng thực thi và bản chụp bất biến; không nâng khống trạng thái chưa kiểm chứng."
+      },
+      {
+        "id": "PLANE_SEPARATION",
+        "title": "Tách bạch thẩm quyền & lớp vận hành",
+        "summary": "Public HOST chỉ làm giao diện và cổng kiểm soát ranh giới; mọi quyết định định danh, phân quyền, quota và kết luận nằm tại Factory Core riêng biệt."
+      },
+      {
+        "id": "ANTI_FALSE_GREEN",
+        "title": "Chống xanh giả & không tự chứng nhận",
+        "summary": "Kiểm định tách độc lập người xây, người rà soát và người cấp phát hành; mọi tiêu chí chưa đo hoặc chưa đấu nối được công bố minh bạch."
+      },
+      {
+        "id": "HUMAN_RELEASE_GATE",
+        "title": "Con người nắm quyền phát hành cuối",
+        "summary": "Công cụ tự động không bao giờ tự ý merge, deploy, thu tiền hay phát hành khi chưa có quyết định phê duyệt ngoài băng."
+      }
+    ]
+  },
+  "categories": [
+    {
+      "id": "ai_platform",
+      "name": "AI Platform",
+      "description": "Công cụ đảm bảo chất lượng mã nguồn, kiểm định hệ thống AI và năng lực quản trị cốt lõi."
+    },
+    {
+      "id": "production",
+      "name": "Production",
+      "description": "Hệ sinh thái nhà máy sản xuất nội dung, phần mềm web, âm thanh, hoạt hình và giáo dục."
+    }
+  ],
+  "products": [
+    {
+      "product_id": "glow_code",
+      "slug": "glow-code",
+      "name": "Glow Code",
+      "category": "ai_platform",
+      "visibility": "PUBLIC",
+      "execution_status": "ACTIVE_ENFORCED",
+      "executable": true,
+      "adapter_id": "glow_code",
+      "ui_route": "#/tools/glow-code",
+      "api_entrypoints": [
+        "POST /api/v1/glow-code/jobs",
+        "POST /api/v1/jobs/{job_id}/recheck",
+        "GET /api/v1/jobs/{job_id}/report?format=json|md|sarif",
+        "POST /api/v1/jobs/{job_id}/admission"
+      ],
+      "required_entitlement": "glow_code:submit",
+      "summary": "Kiểm định mã nguồn cho Builder trên lõi frozen v01 & Bridge v1.2.0: trusted harness hai chế độ (-B / -O -B), AST mutation 5 trạng thái, SARIF 2.1.0 và cổng chi phí C7 trung thực.",
+      "supported_domains": [
+        { "id": "video-factory", "label": "video-factory (Frozen v01)" },
+        { "id": "saas-api-auth", "label": "saas-api-auth (Frozen v01)" },
+        { "id": "fintech-ledger", "label": "fintech-ledger (Frozen v01)" },
+        { "id": "data-etl", "label": "data-etl (Frozen v01)" }
+      ],
+      "declared_gaps": [
+        "Domain workspace chưa có adapter (CAPABILITY_GAP — không mượn domain khác).",
+        "C7 frozen yêu cầu tổng chi phí có chứng từ; chi phí provider $0 không được nâng thành tổng chi phí."
+      ],
+      "claim_ceiling": "BUILDER_CODING_ASSURANCE_AWAITING_INDEPENDENT_REVIEW_AND_F001"
+    },
+    {
+      "product_id": "ai_assurance",
+      "slug": "ai-assurance",
+      "name": "GLOW AI Assurance",
+      "category": "ai_platform",
+      "visibility": "PUBLIC",
+      "execution_status": "ACTIVE_ENFORCED",
+      "executable": true,
+      "adapter_id": "ai_assurance",
+      "ui_route": "#/tools/ai-assurance",
+      "api_entrypoints": [
+        "GET /api/v1/criteria-packs",
+        "POST /api/v1/ai-assurance/engagements",
+        "POST /api/v1/jobs/{job_id}/reviewer-receipt",
+        "POST /api/v1/jobs/{job_id}/recheck",
+        "POST /api/v1/jobs/{job_id}/admission"
+      ],
+      "required_entitlement": "ai_assurance:submit",
+      "summary": "Kiểm định QC/QA độc lập theo quy trình K00–K07: bộ tiêu chí K03 đóng băng, bản chụp chỉ-đọc, biên nhận Ed25519 K02 độc lập (chặn fixture & tự duyệt) và tái kiểm K06.",
+      "supported_criteria_packs": [
+        "ai-workflow-governance-v1",
+        "glow-factory-assurance-v1"
+      ],
+      "declared_gaps": [
+        "Các gói đánh giá nghệ thuật/UX chuyên ngành Video & Web (AS-09) chưa hiệu chuẩn — luôn giữ UNKNOWN / HUMAN_REQUIRED.",
+        "Nghiệm thu cấp cao cần ghế reviewer người thật ngoài băng theo thẩm quyền riêng."
+      ],
+      "claim_ceiling": "SCOPED_K00_K07_ASSURANCE_NO_SELF_CERTIFICATION"
+    },
+    {
+      "product_id": "godfather_capability",
+      "slug": "godfather-capability",
+      "name": "Godfather Capability",
+      "category": "ai_platform",
+      "visibility": "PUBLIC",
+      "execution_status": "NOT_CONNECTED",
+      "executable": false,
+      "adapter_id": "unconnected_stub",
+      "ui_route": "#/tools/godfather-capability",
+      "api_entrypoints": [],
+      "required_entitlement": null,
+      "summary": "Tầng kỷ luật tư duy 7 Golden Mindsets, Truth Guard và điều phối năng lực chuẩn GLOW. Hiện vận hành qua plugin/MCP cục bộ, chưa đấu nối thực thi công khai qua Glowrivia Host.",
+      "declared_gaps": [
+        "Chưa mở cổng thực thi qua Glowrivia Host v1."
+      ],
+      "claim_ceiling": "CATALOG_STATUS_ONLY_NOT_CONNECTED"
+    },
+    {
+      "product_id": "post_production",
+      "slug": "post-production",
+      "name": "Hậu Kỳ",
+      "category": "production",
+      "visibility": "PUBLIC",
+      "execution_status": "NOT_CONNECTED",
+      "executable": false,
+      "adapter_id": "unconnected_stub",
+      "ui_route": "#/tools/post-production",
+      "api_entrypoints": [],
+      "required_entitlement": null,
+      "summary": "Dây chuyền dựng hoàn thiện, chỉnh màu, chuẩn hóa âm lượng và kiểm soát chất lượng xuất bản hậu kỳ.",
+      "declared_gaps": [
+        "Chưa đấu nối adapter vào Glowrivia Host v1 — chưa cho thực thi."
+      ],
+      "claim_ceiling": "CATALOG_STATUS_ONLY_NOT_CONNECTED"
+    },
+    {
+      "product_id": "video",
+      "slug": "video",
+      "name": "Video",
+      "category": "production",
+      "visibility": "PUBLIC",
+      "execution_status": "NOT_CONNECTED",
+      "executable": false,
+      "adapter_id": "unconnected_stub",
+      "ui_route": "#/tools/video",
+      "api_entrypoints": [],
+      "required_entitlement": null,
+      "summary": "Nhà máy sản xuất video theo quy trình chuẩn hóa và kiểm định kỹ thuật TQC.",
+      "declared_gaps": [
+        "Chưa đấu nối vào Glowrivia Host v1; pack kiểm định chuyên ngành Video (AS-09) mở ở lát cắt riêng."
+      ],
+      "claim_ceiling": "CATALOG_STATUS_ONLY_NOT_CONNECTED"
+    },
+    {
+      "product_id": "web",
+      "slug": "web",
+      "name": "Web",
+      "category": "production",
+      "visibility": "PUBLIC",
+      "execution_status": "NOT_CONNECTED",
+      "executable": false,
+      "adapter_id": "unconnected_stub",
+      "ui_route": "#/tools/web",
+      "api_entrypoints": [],
+      "required_entitlement": null,
+      "summary": "Nhà máy xây dựng giao diện và ứng dụng web chuẩn mực theo kiến trúc mỏng tách lớp.",
+      "declared_gaps": [
+        "Chưa đấu nối vào Glowrivia Host v1; pack kiểm định chuyên ngành Web (AS-09) mở ở lát cắt riêng."
+      ],
+      "claim_ceiling": "CATALOG_STATUS_ONLY_NOT_CONNECTED"
+    },
+    {
+      "product_id": "audio",
+      "slug": "audio",
+      "name": "Audio",
+      "category": "production",
+      "visibility": "PUBLIC",
+      "execution_status": "NOT_CONNECTED",
+      "executable": false,
+      "adapter_id": "unconnected_stub",
+      "ui_route": "#/tools/audio",
+      "api_entrypoints": [],
+      "required_entitlement": null,
+      "summary": "Nhà máy sản xuất âm thanh, truyện audio và kiểm chuẩn âm học.",
+      "declared_gaps": [
+        "Chưa đấu nối adapter vào Glowrivia Host v1 — chưa cho thực thi."
+      ],
+      "claim_ceiling": "CATALOG_STATUS_ONLY_NOT_CONNECTED"
+    },
+    {
+      "product_id": "animation",
+      "slug": "animation",
+      "name": "Animation",
+      "category": "production",
+      "visibility": "PUBLIC",
+      "execution_status": "NOT_CONNECTED",
+      "executable": false,
+      "adapter_id": "unconnected_stub",
+      "ui_route": "#/tools/animation",
+      "api_entrypoints": [],
+      "required_entitlement": null,
+      "summary": "Xưởng sản xuất hoạt hình 3D theo hợp đồng kịch bản, camera và kiểm định hình ảnh.",
+      "declared_gaps": [
+        "Chưa đấu nối adapter vào Glowrivia Host v1 — chưa cho thực thi."
+      ],
+      "claim_ceiling": "CATALOG_STATUS_ONLY_NOT_CONNECTED"
+    },
+    {
+      "product_id": "education",
+      "slug": "education",
+      "name": "Education",
+      "category": "production",
+      "visibility": "PUBLIC",
+      "execution_status": "NOT_CONNECTED",
+      "executable": false,
+      "adapter_id": "unconnected_stub",
+      "ui_route": "#/tools/education",
+      "api_entrypoints": [],
+      "required_entitlement": null,
+      "summary": "Hệ thống biên soạn học liệu, bài giảng tương tác và kiểm chuẩn sư phạm.",
+      "declared_gaps": [
+        "Chưa đấu nối adapter vào Glowrivia Host v1 — chưa cho thực thi."
+      ],
+      "claim_ceiling": "CATALOG_STATUS_ONLY_NOT_CONNECTED"
+    }
+  ],
+  "internal_only_policy": {
+    "products": [
+      {
+        "product_id": "auto",
+        "name": "Auto",
+        "visibility": "INTERNAL_ONLY",
+        "executable": false,
+        "notice": "Vận hành tự động hóa nội bộ — không công khai và không mở thực thi qua Glowrivia Host."
+      }
+    ]
+  }
+}

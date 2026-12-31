@@ -1,186 +1,260 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GLOW Meta Assurance Console — Glow Code &amp; AI Assurance</title>
+  <title>Glowrivia.io — Evidence-Governed AI &amp; Production Platform</title>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">G</div>
-      <div>
-        <h1>GLOW Meta Assurance Console</h1>
-        <p class="subtitle">Unified Public HOST · Glow Code &amp; AI Assurance · Evidence-Governed</p>
-      </div>
-    </div>
-    <div class="topbar-right">
-      <span id="healthBadge" class="pill pill-muted">Checking core…</span>
-      <span class="pill pill-warn">BILLING DISABLED (PILOT)</span>
-      <div id="userChip" class="user-chip hidden">
-        <span id="userLabel"></span>
-        <button id="logoutBtn" class="btn btn-ghost btn-sm" type="button">Logout</button>
+    <div class="topbar-inner">
+      <a class="brand" href="#/">
+        <span class="brand-mark" aria-hidden="true">G</span>
+        <span class="brand-copy">
+          <span class="brand-name">Glowrivia.io</span>
+          <span class="brand-sub">GLOW Ecosystem · Evidence-Governed Host</span>
+        </span>
+      </a>
+
+      <nav class="main-nav" aria-label="Primary">
+        <a class="nav-link active" data-route="home" href="#/">Trang chủ</a>
+        <a class="nav-link" data-route="catalog" href="#/catalog">Danh mục sản phẩm</a>
+        <a class="nav-link" data-route="tool-glow-code" href="#/tools/glow-code">Glow Code</a>
+        <a class="nav-link" data-route="tool-ai-assurance" href="#/tools/ai-assurance">AI Assurance</a>
+        <a class="nav-link" data-route="jobs" href="#/console/jobs">Jobs &amp; Reports</a>
+      </nav>
+
+      <div class="topbar-right">
+        <span id="healthBadge" class="pill pill-muted">Đang kiểm tra Core…</span>
+        <span class="pill pill-warn">BILLING OFF · PILOT</span>
+        <a id="signInNavBtn" class="btn btn-primary btn-sm" href="#/signin">Đăng nhập</a>
+        <div id="userChip" class="user-chip hidden">
+          <span id="userLabel"></span>
+          <button id="logoutBtn" class="btn btn-ghost btn-sm" type="button">Đăng xuất</button>
+        </div>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <!-- Unified GLOW Login View -->
-    <section id="loginView" class="card auth-card">
-      <h2>Sign in with your GLOW Account</h2>
-      <p class="muted">
-        One identity across GLOW factories (`Account → Tenant → Role → Entitlement → Plan/Quota`).
-        Entitlements strictly isolate Glow Code and AI Assurance per organization.
-      </p>
-      <form id="loginForm" class="stack">
-        <label>
-          <span>Email</span>
-          <input id="loginEmail" type="email" autocomplete="username" required placeholder="engineer@org.example" />
-        </label>
-        <label>
-          <span>Password</span>
-          <input id="loginPassword" type="password" autocomplete="current-password" required placeholder="••••••••••••" />
-        </label>
-        <button class="btn btn-primary" type="submit">Sign In</button>
-        <p id="loginError" class="error-text hidden"></p>
-      </form>
-      <div class="plan-preview">
-        <h3>Commercial Plan Catalog (Metering Active · Payment Off)</h3>
-        <div id="planGrid" class="grid-2"></div>
+    <!-- Authenticated Tenant Summary Strip (shown on workspace routes when signed in) -->
+    <section id="tenantSummaryBar" class="summary-bar card hidden">
+      <div>
+        <div class="meta-label">Tổ chức &amp; Tenant</div>
+        <div id="orgName" class="meta-value">—</div>
+      </div>
+      <div>
+        <div class="meta-label">Vai trò &amp; Gói</div>
+        <div id="planBadge" class="meta-value">—</div>
+      </div>
+      <div>
+        <div class="meta-label">Quota thực thi hôm nay (Enforced)</div>
+        <div id="quotaMeter" class="meta-value">—</div>
+      </div>
+      <div>
+        <div class="meta-label">Quyền sản phẩm (Core cấp)</div>
+        <div id="entitlementBadges" class="badges"></div>
       </div>
     </section>
 
-    <!-- Authenticated Console -->
-    <section id="appView" class="hidden">
-      <section class="summary-bar card">
-        <div>
-          <div class="meta-label">Organization &amp; Tenant</div>
-          <div id="orgName" class="meta-value">—</div>
+    <!-- VIEW 1: HOMEPAGE (Trang chủ Glowrivia.io) -->
+    <section id="view-home" class="page-view">
+      <div class="hero card">
+        <div class="hero-eyebrow">GLOWRIVIA.IO · SHARED PUBLIC HOST V1</div>
+        <h1 class="hero-title">Nền tảng AI &amp; Sản xuất vận hành bằng bằng chứng thật.</h1>
+        <p id="heroTagline" class="hero-lead">
+          Tách bạch giao diện công khai mỏng khỏi lõi nhà máy riêng biệt. Mọi kiểm định mã nguồn và đánh giá AI đều
+          truy vết tới bản chụp bất biến, không tự chứng nhận và luôn giữ quyền phát hành cuối cho con người.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#/catalog">Khám phá Danh mục sản phẩm</a>
+          <a class="btn btn-ghost" href="#/tools/glow-code">Mở Glow Code</a>
+          <a class="btn btn-ghost" href="#/tools/ai-assurance">Mở AI Assurance</a>
         </div>
-        <div>
-          <div class="meta-label">Role &amp; Plan</div>
-          <div id="planBadge" class="meta-value">—</div>
+      </div>
+
+      <section class="section-block">
+        <div class="section-head">
+          <h2>Tuyên bố vận hành GLOW</h2>
+          <p class="muted">Bốn nguyên tắc bất biến định hình toàn bộ hệ sinh thái Glowrivia.</p>
         </div>
-        <div>
-          <div class="meta-label">Monthly Quota &amp; Est. Usage</div>
-          <div id="quotaMeter" class="meta-value">—</div>
-        </div>
-        <div>
-          <div class="meta-label">Active Product Entitlements</div>
-          <div id="entitlementBadges" class="badges"></div>
-        </div>
+        <div id="manifestoGrid" class="grid-4"></div>
       </section>
 
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="glowCode" type="button">Glow Code</button>
-        <button class="tab" data-tab="aiAssurance" type="button">AI Assurance (K00–K07)</button>
-        <button class="tab" data-tab="history" type="button">Jobs &amp; Reports</button>
-      </nav>
+      <section class="section-block">
+        <div class="section-head">
+          <h2>Bản đồ công cụ hiện hữu (Single Source of Truth)</h2>
+          <a class="link-subtle" href="#/catalog">Xem đầy đủ danh mục →</a>
+        </div>
+        <div id="homeCategoryPreview" class="grid-2"></div>
+      </section>
 
-      <!-- TAB 1: Glow Code -->
-      <section id="tab-glowCode" class="tab-panel card">
-        <div class="panel-head">
+      <section class="section-block card">
+        <div class="section-head-inline">
           <div>
-            <h2>Glow Code Assurance</h2>
+            <h2>Hợp đồng gói &amp; Hạn mức thực thi</h2>
             <p class="muted">
-              Runs the frozen audited Glow Code gate &amp; Bridge v1.2.0 on authorized repositories.
-              Produces root-cause findings, SARIF/Markdown/JSON reports, and linked rechecks. Never auto-merges.
+              Phân định rõ hạn mức đang thực thi trong Core (<code>ENFORCED</code>) và tham số đề xuất chưa thu phí
+              (<code>PROPOSED_NOT_ENFORCED</code>). Thanh toán đang khóa <code>OFF</code>.
             </p>
           </div>
-          <span class="pill pill-info">Frozen Core · F001 Out-of-Band Release Gate</span>
+          <span class="pill pill-muted">Total Cost: UNKNOWN (Chưa gắn bảng giá nội bộ)</span>
         </div>
+        <div id="homePlanGrid" class="grid-3"></div>
+      </section>
+    </section>
+
+    <!-- VIEW 2: PRODUCT CATALOG (Danh mục Production & AI Platform) -->
+    <section id="view-catalog" class="page-view hidden">
+      <div class="section-head">
+        <div>
+          <h1>Danh mục sản phẩm Glowrivia</h1>
+          <p class="muted">
+            Đọc trực tiếp từ nguồn duy nhất <code>/api/v1/catalog</code>. Công cụ chưa đấu nối hiển thị đúng trạng thái
+            và khóa thực thi; không công khai thông tin upstream nội bộ.
+          </p>
+        </div>
+      </div>
+      <div id="catalogContainer"></div>
+      <div id="internalPolicyBanner" class="internal-note card"></div>
+    </section>
+
+    <!-- VIEW 3: UNCONNECTED / READ-ONLY TOOL PAGE -->
+    <section id="view-tool-static" class="page-view hidden">
+      <div id="staticToolCard" class="card tool-detail-card"></div>
+    </section>
+
+    <!-- VIEW 4: GLOW CODE DEDICATED PAGE -->
+    <section id="view-tool-glow-code" class="page-view hidden">
+      <div class="card">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow-row">
+              <span class="pill pill-ok">ACTIVE · ENFORCED</span>
+              <span class="pill pill-info">AI Platform · Frozen Core v01 &amp; Bridge v1.2.0</span>
+            </div>
+            <h1>Glow Code</h1>
+            <p id="gcSummary" class="muted"></p>
+          </div>
+          <a class="btn btn-ghost btn-sm" href="#/catalog">← Danh mục</a>
+        </div>
+
+        <div id="gcAuthNotice" class="callout hidden">
+          <strong>Yêu cầu đăng nhập:</strong> Vui lòng <a href="#/signin">đăng nhập tài khoản GLOW</a> có quyền
+          <code>glow_code:submit</code> (do Factory Core cấp) để gửi phiên kiểm định.
+        </div>
+
         <form id="glowCodeForm" class="grid-2 form-grid">
           <label>
-            <span>Target Label</span>
-            <input id="gcLabel" type="text" required placeholder="my-service-pr-42" />
+            <span>Nhãn mục tiêu (Target Label)</span>
+            <input id="gcLabel" type="text" required placeholder="vd: billing-guard-pr-42" />
           </label>
           <label>
-            <span>Domain</span>
-            <select id="gcDomain">
-              <option value="video-factory">video-factory</option>
-              <option value="ai-workflow">ai-workflow</option>
-              <option value="glow-factory">glow-factory</option>
-            </select>
+            <span>Domain (đọc từ hợp đồng frozen v01)</span>
+            <select id="gcDomain"></select>
           </label>
           <label class="span-2">
-            <span>Authorized Repository Path / Identifier</span>
-            <input id="gcRepoPath" type="text" required placeholder="Authorized workspace repository path" />
+            <span>Đường dẫn kho mã được cấp quyền (Authorized Repo Path)</span>
+            <input id="gcRepoPath" type="text" required placeholder="Đường dẫn kho mã nằm trong tenant workspace được cấp quyền" />
           </label>
           <label>
-            <span>Expected Git Revision (Optional 40-hex SHA)</span>
-            <input id="gcRevision" type="text" placeholder="Optional commit SHA pin" />
+            <span>Expected Git Revision (40-hex SHA, tùy chọn)</span>
+            <input id="gcRevision" type="text" placeholder="Tùy chọn khóa đúng commit SHA" />
           </label>
           <label>
-            <span>Idempotency Key (Optional)</span>
-            <input id="gcIdem" type="text" placeholder="dedup-key-001" />
+            <span>Idempotency Key (tùy chọn)</span>
+            <input id="gcIdem" type="text" placeholder="gc-dedup-001" />
           </label>
           <div class="span-2 actions">
-            <button class="btn btn-primary" type="submit">Run Glow Code Check</button>
+            <button id="gcSubmitBtn" class="btn btn-primary" type="submit">Chạy kiểm định Glow Code</button>
             <span id="gcMsg" class="muted"></span>
           </div>
         </form>
-      </section>
 
-      <!-- TAB 2: AI Assurance -->
-      <section id="tab-aiAssurance" class="tab-panel card hidden">
+        <div id="gcGapsBox" class="gaps-box"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: AI ASSURANCE DEDICATED PAGE -->
+    <section id="view-tool-ai-assurance" class="page-view hidden">
+      <div class="card">
         <div class="panel-head">
           <div>
-            <h2>AI Assurance Engagement (K00–K07)</h2>
-            <p class="muted">
-              Executes frozen K03 criteria packs against an immutable read-only target snapshot, captures
-              claim-scoped evidence &amp; counterevidence, accepts K02 independent reviewer receipts, and tracks K06 retest lineage.
-            </p>
+            <div class="eyebrow-row">
+              <span class="pill pill-ok">ACTIVE · ENFORCED</span>
+              <span class="pill pill-info">AI Platform · K00–K07 &amp; Scoped F001</span>
+            </div>
+            <h1>GLOW AI Assurance (K00–K07)</h1>
+            <p id="aiSummary" class="muted"></p>
           </div>
-          <span class="pill pill-info">Scoped AI Assurance F001 (No Glow Code Reuse)</span>
+          <a class="btn btn-ghost btn-sm" href="#/catalog">← Danh mục</a>
         </div>
+
+        <div id="aiAuthNotice" class="callout hidden">
+          <strong>Yêu cầu đăng nhập:</strong> Vui lòng <a href="#/signin">đăng nhập tài khoản GLOW</a> có quyền
+          <code>ai_assurance:submit</code> (do Factory Core cấp) để mở phiên kiểm định K00–K07.
+        </div>
+
         <form id="aiForm" class="grid-2 form-grid">
           <label>
-            <span>Target Label</span>
-            <input id="aiLabel" type="text" required placeholder="glow-workstation-ai-core" />
+            <span>Nhãn mục tiêu (Target Label)</span>
+            <input id="aiLabel" type="text" required placeholder="vd: workspace-assurance-check" />
           </label>
           <label>
-            <span>Frozen K03 Criteria Pack</span>
+            <span>Bộ tiêu chí đóng băng (Frozen K03 Criteria Pack)</span>
             <select id="aiCriteriaPack"></select>
           </label>
           <label class="span-2">
-            <span>Authorized Repository Path / Target</span>
-            <input id="aiRepoPath" type="text" required placeholder="Authorized repository path" />
+            <span>Đường dẫn kho mã được cấp quyền</span>
+            <input id="aiRepoPath" type="text" required placeholder="Đường dẫn kho mã nằm trong tenant workspace được cấp quyền" />
           </label>
           <label>
-            <span>Subpaths (comma-separated)</span>
+            <span>Subpaths (ngăn cách dấu phẩy)</span>
             <input id="aiSubpaths" type="text" value="." />
           </label>
           <label>
-            <span>Test Subdirectory (for -B &amp; -O -B verification)</span>
-            <input id="aiTestSubdir" type="text" placeholder="e.g. rp01 or tests" />
+            <span>Thư mục kiểm thử (-B &amp; -O -B)</span>
+            <input id="aiTestSubdir" type="text" placeholder="vd: tests hoặc rp01" />
           </label>
           <label>
-            <span>Expected Git Revision (Optional)</span>
-            <input id="aiRevision" type="text" placeholder="Optional 40-hex SHA" />
+            <span>Expected Git Revision (40-hex SHA, tùy chọn)</span>
+            <input id="aiRevision" type="text" placeholder="Tùy chọn khóa đúng commit SHA" />
           </label>
           <label>
-            <span>Idempotency Key (Optional)</span>
+            <span>Idempotency Key (tùy chọn)</span>
             <input id="aiIdem" type="text" placeholder="ai-dedup-001" />
           </label>
           <div class="span-2 actions">
-            <button class="btn btn-primary" type="submit">Start AI Assurance Engagement</button>
+            <button id="aiSubmitBtn" class="btn btn-primary" type="submit">Mở phiên AI Assurance</button>
             <span id="aiMsg" class="muted"></span>
           </div>
         </form>
-      </section>
 
-      <!-- TAB 3: Jobs & Report Inspector -->
-      <section id="tab-history" class="tab-panel card hidden">
+        <div id="aiGapsBox" class="gaps-box"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 6: JOBS & REPORTS CONSOLE -->
+    <section id="view-jobs" class="page-view hidden">
+      <div id="jobsAuthNotice" class="card callout hidden">
+        <strong>Yêu cầu đăng nhập:</strong> Vui lòng <a href="#/signin">đăng nhập</a> để xem danh sách job, báo cáo
+        SARIF/Markdown/JSON và biên nhận K02 thuộc tenant của bạn.
+      </div>
+
+      <section id="jobsContent" class="card hidden">
         <div class="panel-head">
-          <h2>Tenant Jobs, Audit Verdicts &amp; Reports</h2>
+          <div>
+            <h1>Jobs, Verdicts &amp; Reports</h1>
+            <p class="muted">Phạm vi cách ly nghiêm ngặt theo tenant do Private Core xác thực.</p>
+          </div>
           <div class="actions">
             <select id="jobFilter">
-              <option value="">All Products</option>
+              <option value="">Tất cả sản phẩm</option>
               <option value="glow_code">Glow Code</option>
               <option value="ai_assurance">AI Assurance</option>
             </select>
-            <button id="refreshJobsBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            <button id="refreshJobsBtn" class="btn btn-ghost btn-sm" type="button">Làm mới</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -188,12 +262,12 @@
             <thead>
               <tr>
                 <th>Job ID</th>
-                <th>Product</th>
-                <th>Target</th>
-                <th>Status</th>
-                <th>Verdict</th>
-                <th>Duration</th>
-                <th>Actions</th>
+                <th>Sản phẩm</th>
+                <th>Mục tiêu</th>
+                <th>Trạng thái</th>
+                <th>Kết luận</th>
+                <th>Thời gian</th>
+                <th>Thao tác</th>
               </tr>
             </thead>
             <tbody id="jobsTbody"></tbody>
@@ -205,13 +279,13 @@
       <section id="jobDetailCard" class="card hidden">
         <div class="panel-head">
           <div>
-            <h2 id="detailTitle">Job Detail</h2>
+            <h2 id="detailTitle">Chi tiết Job</h2>
             <p id="detailMeta" class="muted"></p>
           </div>
           <div class="actions">
-            <button id="dlJsonBtn" class="btn btn-ghost btn-sm" type="button">Download JSON</button>
-            <button id="dlMdBtn" class="btn btn-ghost btn-sm" type="button">Download Markdown</button>
-            <button id="dlSarifBtn" class="btn btn-ghost btn-sm hidden" type="button">Download SARIF</button>
+            <button id="dlJsonBtn" class="btn btn-ghost btn-sm" type="button">Tải JSON</button>
+            <button id="dlMdBtn" class="btn btn-ghost btn-sm" type="button">Tải Markdown</button>
+            <button id="dlSarifBtn" class="btn btn-ghost btn-sm hidden" type="button">Tải SARIF</button>
             <button id="recheckBtn" class="btn btn-primary btn-sm" type="button">Recheck / Retest</button>
           </div>
         </div>
@@ -219,10 +293,10 @@
         <div id="findingsBox"></div>
         <div id="claimsBox"></div>
         <div id="reviewerBox" class="reviewer-panel hidden">
-          <h3>Submit Signed Independent K02 Reviewer Receipt (Ed25519)</h3>
+          <h3>Nộp biên nhận K02 độc lập (Signed Independent K02 · Ed25519)</h3>
           <p class="muted">
-            Paste the out-of-band Ed25519-signed K02 envelope (<code>{"payload": {...}, "signature_b64": "..."}</code>).
-            Core verifies signature, enrolled reviewer authority, exact revision &amp; frozen criteria digest; independence cannot be self-labeled.
+            Dán envelope K02 ký ngoài băng (<code>{"payload": {...}, "signature_b64": "..."}</code>). Core tự xác minh
+            chữ ký, vai trò reviewer, revision và criteria digest; không cho tự dán nhãn độc lập hay fixture.
           </p>
           <form id="reviewerForm" class="stack">
             <label>
@@ -230,14 +304,48 @@
               <textarea id="revEnvelope" rows="5" required placeholder='{"payload":{"schema_version":"gmaf-k02-reviewer-receipt-v1",...},"signature_b64":"..."}'></textarea>
             </label>
             <div class="actions">
-              <button class="btn btn-primary btn-sm" type="submit">Verify &amp; Attach Signed K02 Receipt</button>
+              <button class="btn btn-primary btn-sm" type="submit">Xác minh &amp; Đính kèm K02</button>
               <span id="revMsg" class="muted"></span>
             </div>
           </form>
         </div>
       </section>
     </section>
+
+    <!-- VIEW 7: SIGN IN -->
+    <section id="view-signin" class="page-view hidden">
+      <div class="card auth-card">
+        <h1>Đăng nhập tài khoản GLOW</h1>
+        <p class="muted">
+          Một danh tính hợp nhất (<code>Account → Tenant → Role → Entitlement → Plan/Quota</code>). Public Host không
+          tự cấp quyền; mọi phiên đều được xác thực bởi Factory Core qua cookie HttpOnly host-only + CSRF.
+        </p>
+        <form id="loginForm" class="stack">
+          <label>
+            <span>Email</span>
+            <input id="loginEmail" type="email" autocomplete="username" required placeholder="engineer@org.example" />
+          </label>
+          <label>
+            <span>Mật khẩu</span>
+            <input id="loginPassword" type="password" autocomplete="current-password" required placeholder="••••••••••••" />
+          </label>
+          <button class="btn btn-primary" type="submit">Đăng nhập</button>
+          <p id="loginError" class="error-text hidden"></p>
+        </form>
+        <div class="plan-preview">
+          <h3>Hạn mức các gói Pilot (Enforced vs Proposed)</h3>
+          <div id="planGrid" class="grid-2"></div>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>Glowrivia.io · Shared Public Host v1 · Zero External Dependencies · Billing OFF</span>
+      <span>Core retains sole authority for identity, RBAC, quota, and admission gates.</span>
+    </div>
+  </footer>
 
   <script src="/app.js" type="module"></script>
 </body>

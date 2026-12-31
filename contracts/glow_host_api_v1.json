@@ -1,10 +1,12 @@
 {
   "schema_version": "glow-host-api-contract-v1",
   "api_version": "v1",
-  "architecture": "Customer -> Public GLOW HOST (Node 24 stdlib) -> Signed HMAC Gateway -> Private GMAF Core -> Durable WAL Queue/Worker",
-  "identity_hierarchy": "Account -> Organization/Tenant -> Role -> Entitlement(product/feature) -> Plan/Quota",
+  "platform_host": "glowrivia-host",
+  "compat_host_service": "glow-meta-assurance-host",
+  "architecture": "Customer -> Public Glowrivia Host (Node 24 stdlib · Shared Gateway + Isolated Product Adapters) -> Signed HMAC Hop -> Private Factory Core -> Durable WAL Queue/Worker",
+  "identity_hierarchy": "Account -> Organization/Tenant -> Role -> Entitlement(product/feature) -> Plan/Quota (Core Sole Authority)",
   "auth_mechanisms": [
-    "Encrypted HttpOnly SameSite=Strict session cookie + X-CSRF-Token header (Web UI)",
+    "Encrypted HttpOnly SameSite=Strict host-only session cookie + X-CSRF-Token header (Web UI)",
     "Authorization: Bearer <access_token> (REST API / CLI / MCP clients)"
   ],
   "service_boundary_headers": [
@@ -12,8 +14,10 @@
     "X-GLOW-Service-Signature (HMAC-SHA256 over METHOD\\nPATH\\nTIMESTAMP\\nBODY_SHA256)",
     "Idempotency-Key (optional deduplication key for POST job submissions)"
   ],
+  "single_source_catalog": "contracts/glowrivia_product_catalog_v1.json",
   "rest_endpoints": [
     { "method": "GET", "path": "/api/v1/health", "auth": "public_summary" },
+    { "method": "GET", "path": "/api/v1/catalog", "auth": "public_single_source_catalog" },
     { "method": "GET", "path": "/api/v1/plans", "auth": "public_catalog" },
     { "method": "POST", "path": "/api/v1/auth/login", "auth": "credentials" },
     { "method": "POST", "path": "/api/v1/auth/refresh", "auth": "refresh_cookie_or_body" },
@@ -23,6 +27,7 @@
     { "method": "GET", "path": "/api/v1/criteria-packs", "auth": "authenticated" },
     { "method": "POST", "path": "/api/v1/glow-code/jobs", "auth": "entitlement:glow_code:submit" },
     { "method": "POST", "path": "/api/v1/ai-assurance/engagements", "auth": "entitlement:ai_assurance:submit" },
+    { "method": "POST", "path": "/api/v1/products/{product_id}/execute", "auth": "fail_closed_adapter_guard" },
     { "method": "GET", "path": "/api/v1/jobs", "auth": "authenticated_tenant_scoped" },
     { "method": "GET", "path": "/api/v1/jobs/{job_id}", "auth": "authenticated_tenant_scoped" },
     { "method": "POST", "path": "/api/v1/jobs/{job_id}/recheck", "auth": "entitlement:recheck_or_retest" },
@@ -48,10 +53,11 @@
   "error_contract": {
     "400": "BAD_REQUEST",
     "401": "AUTH_REQUIRED_OR_INVALID",
-    "403": "ENTITLEMENT_OR_CSRF_DENIED",
-    "404": "JOB_NOT_FOUND_OR_CROSS_TENANT",
+    "403": "ENTITLEMENT_CSRF_OR_INTERNAL_ONLY_DENIED",
+    "404": "JOB_OR_PRODUCT_NOT_FOUND_OR_CROSS_TENANT",
     "423": "ACCOUNT_LOCKED",
     "429": "QUOTA_OR_CONCURRENCY_LIMIT_EXCEEDED",
+    "501": "PRODUCT_NOT_CONNECTED",
     "503": "CORE_UNAVAILABLE_DEGRADED"
   }
 }

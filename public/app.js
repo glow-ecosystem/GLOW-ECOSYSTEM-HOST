@@ -1,11 +1,25 @@
 /**
- * GLOW Meta Assurance Console — Vanilla ES Module UI (Zero external libraries).
- * Communicates strictly with same-origin Public HOST API using encrypted HttpOnly
- * session cookies + X-CSRF-Token headers.
+ * Glowrivia.io Shared Public Host UI Controller (Vanilla ES Module · 0 External Deps).
+ * Separates shared routing, session/CSRF handling, and truthful quota display
+ * from per-product UI adapter modules.
  */
+import {
+  renderCatalogPage,
+  renderManifestoAndHomePreview,
+  renderPlansTruthfully,
+  renderStaticToolPage,
+} from "./modules/catalog_view.js";
+import { initGlowCodeView, setGlowCodeAuthState } from "./modules/glow_code_view.js";
+import {
+  initAiAssuranceView,
+  refreshCriteriaPacks,
+  setAiAssuranceAuthState,
+} from "./modules/ai_assurance_view.js";
+
 const state = {
   csrfToken: null,
   principal: null,
+  catalog: null,
   selectedJob: null,
   pollTimer: null,
 };
@@ -54,87 +68,132 @@ function verdictPill(verdict) {
   return `<span class="pill pill-muted">${escapeHtml(v)}</span>`;
 }
 
-async function loadHealthAndPlans() {
+function resolveCurrentRoute() {
+  const rawHash = window.location.hash.replace(/^#/, "").trim();
+  const rawPath = window.location.pathname;
+  const route = rawHash || (rawPath !== "/" && rawPath !== "/index.html" ? rawPath : "/");
+  if (route === "/" || route === "") return { view: "home", nav: "home" };
+  if (route === "/catalog") return { view: "catalog", nav: "catalog" };
+  if (route === "/signin") return { view: "signin", nav: "" };
+  if (route === "/console" || route === "/console/jobs") return { view: "jobs", nav: "jobs" };
+  const toolMatch = route.match(/^\/tools\/([a-z0-9-]+)$/);
+  if (toolMatch) {
+    const slug = toolMatch[1];
+    if (slug === "glow-code") return { view: "tool-glow-code", nav: "tool-glow-code", slug };
+    if (slug === "ai-assurance") return { view: "tool-ai-assurance", nav: "tool-ai-assurance", slug };
+    return { view: "tool-static", nav: "catalog", slug };
+  }
+  return { view: "home", nav: "home" };
+}
+
+function renderRoute() {
+  const r = resolveCurrentRoute();
+  document.querySelectorAll(".page-view").forEach((el) => el.classList.add("hidden"));
+  document.querySelectorAll(".nav-link").forEach((el) => {
+    el.classList.toggle("active", el.dataset.route === r.nav);
+  });
+
+  const showTenantBar = Boolean(
+    state.principal && (r.view === "tool-glow-code" || r.view === "tool-ai-assurance" || r.view === "jobs")
+  );
+  $("tenantSummaryBar").classList.toggle("hidden", !showTenantBar);
+
+  if (r.view === "tool-static") {
+    const prod = (state.catalog?.products || []).find((p) => p.slug === r.slug || p.product_id === r.slug);
+    if (prod) {
+      renderStaticToolPage(prod);
+      $("view-tool-static").classList.remove("hidden");
+    } else {
+      $("view-catalog").classList.remove("hidden");
+    }
+    return;
+  }
+
+  const targetEl = $(`view-${r.view}`);
+  if (targetEl) targetEl.classList.remove("hidden");
+}
+
+function syncAuthUI() {
+  const p = state.principal;
+  const signedIn = Boolean(p);
+  $("signInNavBtn").classList.toggle("hidden", signedIn);
+  $("userChip").classList.toggle("hidden", !signedIn);
+  $("jobsAuthNotice").classList.toggle("hidden", signedIn);
+  $("jobsContent").classList.toggle("hidden", !signedIn);
+
+  if (signedIn) {
+    $("userLabel").textContent = `${p.email} (${p.role})`;
+    $("orgName").textContent = `${p.org_name} (${p.tenant_id})`;
+    $("planBadge").textContent = `${p.role} · ${p.plan_id}`;
+    $("entitlementBadges").innerHTML = (p.products || [])
+      .map((prod) => `<span class="pill pill-info">${escapeHtml(prod)}</span>`)
+      .join("");
+  }
+
+  setGlowCodeAuthState(p);
+  setAiAssuranceAuthState(p);
+  renderRoute();
+}
+
+async function loadHealthCatalogAndPlans() {
   const badge = $("healthBadge");
   try {
     const h = await api("GET", "/api/v1/health");
-    badge.textContent = h.core_reachable ? `Core Online · ${h.ai_provider_mode}` : "Core Degraded";
-    badge.className = `pill ${h.core_reachable ? "pill-ok" : "pill-danger"}`;
+    badge.textContent = h.core_reachable && h.sandbox_ready ? "Core Online · Sandbox Ready" : "Core Degraded (HOLD)";
+    badge.className = `pill ${h.core_reachable && h.sandbox_ready ? "pill-ok" : "pill-danger"}`;
   } catch {
     badge.textContent = "Core Unreachable (503)";
     badge.className = "pill pill-danger";
   }
 
   try {
-    const p = await api("GET", "/api/v1/plans");
-    const plans = p.plans || [];
-    $("planGrid").innerHTML = plans
-      .map(
-        (pl) => `
-        <div class="plan-card">
-          <strong>${escapeHtml(pl.display_name || pl.plan_id)}</strong>
-          <div class="muted">Products: ${escapeHtml((pl.products || []).join(", "))}</div>
-          <div class="muted">Quota: ${escapeHtml(pl.monthly_job_quota)}/mo · Concurrency: ${escapeHtml(pl.max_concurrent_jobs)}</div>
-        </div>`
-      )
-      .join("");
+    const cat = await api("GET", "/api/v1/catalog");
+    state.catalog = cat;
+    renderManifestoAndHomePreview(cat);
+    renderCatalogPage(cat);
+    const gcProd = (cat.products || []).find((p) => p.product_id === "glow_code");
+    const aiProd = (cat.products || []).find((p) => p.product_id === "ai_assurance");
+    initGlowCodeView({
+      product: gcProd,
+      api,
+      onJobSubmitted: async (jobId) => {
+        window.location.hash = "#/console/jobs";
+        await inspectJob(jobId);
+      },
+    });
+    initAiAssuranceView({
+      product: aiProd,
+      api,
+      onJobSubmitted: async (jobId) => {
+        window.location.hash = "#/console/jobs";
+        await inspectJob(jobId);
+      },
+    });
+    renderRoute();
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const plansPayload = await api("GET", "/api/v1/plans");
+    renderPlansTruthfully("homePlanGrid", plansPayload);
+    renderPlansTruthfully("planGrid", plansPayload);
   } catch {
     // Non-fatal
   }
 }
 
-async function loadSession() {
-  try {
-    const me = await api("GET", "/api/v1/me");
-    state.principal = me.principal;
-    renderAuthenticated(me.principal);
-    await Promise.all([refreshUsage(), loadCriteriaPacks(), refreshJobs()]);
-  } catch {
-    state.principal = null;
-    $("loginView").classList.remove("hidden");
-    $("appView").classList.add("hidden");
-    $("userChip").classList.add("hidden");
-  }
-}
-
-function renderAuthenticated(p) {
-  $("loginView").classList.add("hidden");
-  $("appView").classList.remove("hidden");
-  $("userChip").classList.remove("hidden");
-  $("userLabel").textContent = `${p.email} (${p.role})`;
-  $("orgName").textContent = `${p.org_name} (${p.tenant_id})`;
-  $("planBadge").textContent = `${p.role} · ${p.plan_id}`;
-  $("entitlementBadges").innerHTML = (p.products || [])
-    .map((prod) => `<span class="pill pill-info">${escapeHtml(prod)}</span>`)
-    .join("");
-}
-
 async function refreshUsage() {
   try {
     const u = await api("GET", "/api/v1/usage");
-    const estUsd = Number(u.estimated_cost_usd_total ?? 0).toFixed(4);
-    $("quotaMeter").textContent = `${u.daily_jobs_used ?? 0} / ${u.daily_job_limit ?? "—"} today · Active ${u.inflight_jobs ?? 0}/${u.max_concurrent_jobs ?? "—"} · Est. $${estUsd}`;
-  } catch {
-    // ignore
-  }
-}
-
-async function loadCriteriaPacks() {
-  try {
-    const res = await api("GET", "/api/v1/criteria-packs");
-    const sel = $("aiCriteriaPack");
-    sel.innerHTML = (res.criteria_packs || [])
-      .map(
-        (cp) =>
-          `<option value="${escapeHtml(cp.pack_id)}">${escapeHtml(cp.pack_id)} v${escapeHtml(cp.version)} (${escapeHtml(cp.domain)})</option>`
-      )
-      .join("");
+    $("quotaMeter").textContent = `${u.daily_jobs_used ?? 0} / ${u.daily_job_limit ?? "—"} hôm nay · Đang chạy ${u.inflight_jobs ?? 0}/${u.max_concurrent_jobs ?? "—"} · Total Cost: UNKNOWN`;
   } catch {
     // ignore
   }
 }
 
 async function refreshJobs() {
+  if (!state.principal) return;
   const prod = $("jobFilter").value;
   const qs = prod ? `?product=${encodeURIComponent(prod)}` : "";
   const data = await api("GET", `/api/v1/jobs${qs}`);
@@ -150,11 +209,11 @@ async function refreshJobs() {
             <td>${escapeHtml(j.status)}</td>
             <td>${verdictPill(j.verdict)}</td>
             <td>${j.duration_ms != null ? `${j.duration_ms} ms` : "…"}</td>
-            <td><button class="btn btn-ghost btn-sm inspect-btn" data-id="${escapeHtml(j.job_id)}" type="button">Inspect</button></td>
+            <td><button class="btn btn-ghost btn-sm inspect-btn" data-id="${escapeHtml(j.job_id)}" type="button">Chi tiết</button></td>
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="7" class="muted">No jobs submitted for this tenant yet.</td></tr>`;
+    : `<tr><td colspan="7" class="muted">Chưa có job nào thuộc tenant này.</td></tr>`;
 
   document.querySelectorAll(".inspect-btn").forEach((btn) => {
     btn.addEventListener("click", () => inspectJob(btn.dataset.id));
@@ -172,9 +231,9 @@ async function inspectJob(jobId) {
   $("jobDetailCard").classList.remove("hidden");
   $("detailTitle").textContent = `${j.job_id} — ${j.request_summary?.target_label || j.product}`;
   $("detailMeta").textContent = `Product: ${j.product} · Status: ${j.status} · Verdict: ${j.verdict || "PENDING"} · Tenant: ${j.tenant_id}`;
-  $("claimCeilingBanner").innerHTML = `<strong>Honest Claim Ceiling:</strong> <code>${escapeHtml(
+  $("claimCeilingBanner").innerHTML = `<strong>Trần tuyên bố (Honest Claim Ceiling):</strong> <code>${escapeHtml(
     j.claim_ceiling || "PENDING"
-  )}</code> · Automated checks and independent review never grant automatic merge or production release.`;
+  )}</code> · Kiểm định tự động không bao giờ tự cấp quyền merge hay phát hành production.`;
 
   $("dlSarifBtn").classList.toggle("hidden", j.product !== "glow_code");
   const canReview =
@@ -201,7 +260,7 @@ async function inspectJob(jobId) {
           </div>`
         )
         .join("")
-    : `<p class="muted">No open P0/P1 findings recorded in current job result.</p>`;
+    : `<p class="muted">Không có finding P0/P1 đang mở trong kết quả hiện tại.</p>`;
 
   const claims = j.result?.claim_assessments || [];
   $("claimsBox").innerHTML = claims.length
@@ -244,15 +303,20 @@ async function downloadReport(format) {
   URL.revokeObjectURL(a.href);
 }
 
-// Event bindings
-document.querySelectorAll(".tab").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-    tab.classList.add("active");
-    $(`tab-${tab.dataset.tab}`).classList.remove("hidden");
-  });
-});
+async function loadSession() {
+  try {
+    const me = await api("GET", "/api/v1/me");
+    state.principal = me.principal;
+    syncAuthUI();
+    await Promise.all([refreshUsage(), refreshCriteriaPacks(api), refreshJobs()]);
+  } catch {
+    state.principal = null;
+    syncAuthUI();
+    await refreshCriteriaPacks(api);
+  }
+}
+
+window.addEventListener("hashchange", renderRoute);
 
 $("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -264,6 +328,7 @@ $("loginForm").addEventListener("submit", async (e) => {
     });
     state.csrfToken = res.csrf_token;
     await loadSession();
+    window.location.hash = "#/tools/glow-code";
   } catch (err) {
     $("loginError").textContent = err.message;
     $("loginError").classList.remove("hidden");
@@ -278,73 +343,20 @@ $("logoutBtn").addEventListener("click", async () => {
     state.csrfToken = null;
     $("jobDetailCard").classList.add("hidden");
     await loadSession();
-  }
-});
-
-$("glowCodeForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  $("gcMsg").textContent = "Submitting…";
-  try {
-    const headers = {};
-    if ($("gcIdem").value.trim()) headers["Idempotency-Key"] = $("gcIdem").value.trim();
-    const res = await api(
-      "POST",
-      "/api/v1/glow-code/jobs",
-      {
-        target_label: $("gcLabel").value.trim(),
-        domain: $("gcDomain").value,
-        repo_path: $("gcRepoPath").value.trim(),
-        expected_revision: $("gcRevision").value.trim() || null,
-      },
-      headers
-    );
-    $("gcMsg").textContent = `Queued ${res.job.job_id}${res.deduplicated ? " (deduplicated)" : ""}`;
-    await inspectJob(res.job.job_id);
-  } catch (err) {
-    $("gcMsg").textContent = `Error: ${err.message}`;
-  }
-});
-
-$("aiForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  $("aiMsg").textContent = "Submitting…";
-  try {
-    const headers = {};
-    if ($("aiIdem").value.trim()) headers["Idempotency-Key"] = $("aiIdem").value.trim();
-    const subpaths = $("aiSubpaths")
-      .value.split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const res = await api(
-      "POST",
-      "/api/v1/ai-assurance/engagements",
-      {
-        target_label: $("aiLabel").value.trim(),
-        criteria_pack_id: $("aiCriteriaPack").value,
-        repo_path: $("aiRepoPath").value.trim(),
-        subpaths: subpaths.length ? subpaths : ["."],
-        test_subdir: $("aiTestSubdir").value.trim() || null,
-        expected_revision: $("aiRevision").value.trim() || null,
-      },
-      headers
-    );
-    $("aiMsg").textContent = `Queued ${res.job.job_id}${res.deduplicated ? " (deduplicated)" : ""}`;
-    await inspectJob(res.job.job_id);
-  } catch (err) {
-    $("aiMsg").textContent = `Error: ${err.message}`;
+    window.location.hash = "#/";
   }
 });
 
 $("reviewerForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!state.selectedJob) return;
-  $("revMsg").textContent = "Verifying Ed25519 signature & attaching…";
+  $("revMsg").textContent = "Đang xác minh chữ ký Ed25519…";
   try {
     const envelope = JSON.parse($("revEnvelope").value.trim());
     await api("POST", `/api/v1/jobs/${encodeURIComponent(state.selectedJob.job_id)}/reviewer-receipt`, envelope);
-    $("revMsg").textContent = "Signed K02 independent reviewer receipt verified & recorded.";
+    $("revMsg").textContent = "Đã xác minh & đính kèm biên nhận K02 độc lập.";
   } catch (err) {
-    $("revMsg").textContent = `Rejected: ${err.message}`;
+    $("revMsg").textContent = `Từ chối: ${err.message}`;
   }
 });
 
@@ -360,5 +372,6 @@ $("dlSarifBtn").addEventListener("click", () => downloadReport("sarif"));
 $("refreshJobsBtn").addEventListener("click", refreshJobs);
 $("jobFilter").addEventListener("change", refreshJobs);
 
-loadHealthAndPlans();
+loadHealthCatalogAndPlans();
 loadSession();
+renderRoute();

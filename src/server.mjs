@@ -23,9 +23,19 @@ import {
   unsealSessionCookie,
 } from "./crypto.mjs";
 import { redactValue } from "./redaction.mjs";
+import { loadProductRegistry } from "./adapters/registry.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "..", "public");
+const ALLOWED_STATIC_ASSETS = new Set([
+  "index.html",
+  "app.css",
+  "app.js",
+  "modules/catalog_view.js",
+  "modules/glow_code_view.js",
+  "modules/ai_assurance_view.js",
+]);
+const SPA_HTML_ROUTE_RE = /^\/(?:catalog|console|tools\/[a-z0-9-]+)?\/?$/;
 const PLAN_CATALOG_PATH = path.resolve(__dirname, "..", "PLAN_CATALOG.json");
 const API_CONTRACT_PATH = path.resolve(__dirname, "..", "contracts", "glow_host_api_v1.json");
 const SESSION_COOKIE_NAME = "glow_host_sess";
@@ -150,7 +160,7 @@ function stripClientTenantFields(bodyBuf) {
 
 const ALLOWED_ADMISSION_KEYS = new Set(["admission_doc", "dry_run"]);
 
-function validateHostBoundaryGuard(pathname, method, bodyBuf) {
+function validateHostBoundaryGuard(pathname, method, bodyBuf, productRegistry) {
   if (method !== "POST" || !bodyBuf || bodyBuf.length === 0) return null;
   let obj;
   try {
@@ -174,27 +184,12 @@ function validateHostBoundaryGuard(pathname, method, bodyBuf) {
     }
   }
 
-  if (/^\/api\/v1\/jobs\/[^/]+\/reviewer-receipt$/.test(pathname)) {
-    if (
-      "independence" in obj ||
-      "independence_class" in obj ||
-      (obj.payload && typeof obj.payload === "object" && ("independence" in obj.payload || "independence_class" in obj.payload))
-    ) {
-      return {
-        status: 403,
-        body: {
-          error: "K02_SELF_LABELED_INDEPENDENCE_FORBIDDEN",
-          error_code: "K02_SELF_LABELED_INDEPENDENCE_FORBIDDEN",
-          message: "caller cannot self-label independence; Core derives it from trusted K02 registry",
-        },
-      };
-    }
-  }
-  return null;
+  return productRegistry.validateAdapterGuards(pathname, method, obj);
 }
 
 export function createHostServer(config) {
   const proxy = new CoreProxyClient(config);
+  const productRegistry = loadProductRegistry();
   const staticPlanCatalog = JSON.parse(fs.readFileSync(PLAN_CATALOG_PATH, "utf8"));
   const staticApiContract = JSON.parse(fs.readFileSync(API_CONTRACT_PATH, "utf8"));
   const healthRpm = Number(config.healthRateLimitPerMin || 30);
@@ -275,27 +270,48 @@ export function createHostServer(config) {
     const pathname = urlObj.pathname;
 
     try {
-      // 1. Static Web UI assets
-      if (method === "GET" && (pathname === "/" || pathname === "/index.html" || pathname === "/app.css" || pathname === "/app.js")) {
-        const rel = pathname === "/" ? "index.html" : pathname.slice(1);
-        const full = path.join(PUBLIC_DIR, rel);
-        if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full)) {
-          return sendJson(res, 404, { error_code: "NOT_FOUND", message: "asset not found" });
+      // 1. Static Web UI assets (strict allowlist + SPA routes)
+      if (method === "GET") {
+        const stripped = pathname.startsWith("/") ? pathname.slice(1) : pathname;
+        const rel =
+          pathname === "/" || SPA_HTML_ROUTE_RE.test(pathname)
+            ? "index.html"
+            : ALLOWED_STATIC_ASSETS.has(stripped)
+            ? stripped
+            : null;
+        if (rel !== null) {
+          const full = path.resolve(PUBLIC_DIR, rel);
+          if (!full.startsWith(PUBLIC_DIR + path.sep) && full !== path.join(PUBLIC_DIR, "index.html")) {
+            return sendJson(res, 404, { error_code: "NOT_FOUND", message: "asset not found" });
+          }
+          if (!fs.existsSync(full)) {
+            return sendJson(res, 404, { error_code: "NOT_FOUND", message: "asset not found" });
+          }
+          const ext = path.extname(full);
+          const body = fs.readFileSync(full);
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": STATIC_MIME[ext] || "application/octet-stream",
+            "Cache-Control": "no-cache",
+            "Content-Length": String(body.length),
+          });
+          res.end(body);
+          return;
         }
-        const ext = path.extname(full);
-        const body = fs.readFileSync(full);
-        res.writeHead(200, {
-          ...SECURITY_HEADERS,
-          "Content-Type": STATIC_MIME[ext] || "application/octet-stream",
-          "Cache-Control": "no-cache",
-          "Content-Length": String(body.length),
-        });
-        res.end(body);
-        return;
       }
 
       if (method === "GET" && pathname === "/api/v1/contract") {
         return sendJson(res, 200, staticApiContract);
+      }
+
+      if (method === "GET" && pathname === "/api/v1/catalog") {
+        return sendJson(res, 200, productRegistry.publicCatalogPayload);
+      }
+
+      const prodExecMatch = method === "POST" ? pathname.match(/^\/api\/v1\/products\/([A-Za-z0-9_-]{1,64})\/execute$/) : null;
+      if (prodExecMatch) {
+        const guard = productRegistry.resolveExecuteGuard(prodExecMatch[1]);
+        return sendJson(res, guard.status, guard.body);
       }
 
       // 2. Public health summary (rate-limited, TTL-backed Core readiness, zero internal leakage)
@@ -321,6 +337,7 @@ export function createHostServer(config) {
         if (!core.ok || !sandboxReady || maintBlocked) {
           return sendJson(res, 503, {
             status: coreResponded ? "HOLD" : "degraded",
+            platform_host: "glowrivia-host",
             host_service: "glow-meta-assurance-host",
             core_reachable: coreResponded,
             sandbox_ready: Boolean(coreResponded && core.json.sandbox_ready === true),
@@ -335,6 +352,7 @@ export function createHostServer(config) {
         }
         return sendJson(res, 200, {
           status: "ok",
+          platform_host: "glowrivia-host",
           host_service: "glow-meta-assurance-host",
           api_version: "v1",
           core_reachable: true,
@@ -496,16 +514,14 @@ export function createHostServer(config) {
         return sendJson(res, 403, { error_code: "CSRF_INVALID", message: "missing or invalid X-CSRF-Token" });
       }
 
-      // Allowlist exact forwarding paths so HOST cannot be abused as an open proxy
+      // Allowlist exact forwarding paths (shared gateway + active product adapters)
       const allowedExact = new Set([
         "/api/v1/me",
         "/api/v1/usage",
-        "/api/v1/criteria-packs",
-        "/api/v1/glow-code/jobs",
-        "/api/v1/ai-assurance/engagements",
         "/api/v1/jobs",
         "/api/v1/mcp",
         "/mcp/v1",
+        ...productRegistry.allowedProductExactRoutes,
       ]);
       const allowedJobRe =
         /^\/api\/v1\/jobs\/[A-Za-z0-9][A-Za-z0-9_-]{1,63}(?:\/(?:recheck|cancel|reviewer-receipt|report|admission))?$/;
@@ -516,8 +532,7 @@ export function createHostServer(config) {
 
       const isJobSubmitSurface =
         method === "POST" &&
-        (pathname === "/api/v1/glow-code/jobs" ||
-          pathname === "/api/v1/ai-assurance/engagements" ||
+        (productRegistry.productJobSubmitRoutes.has(pathname) ||
           pathname === "/mcp/v1" ||
           pathname === "/api/v1/mcp" ||
           /^\/api\/v1\/jobs\/[^/]+\/recheck$/.test(pathname));
@@ -539,7 +554,7 @@ export function createHostServer(config) {
 
       let bodyBuf = method === "GET" || method === "HEAD" ? Buffer.alloc(0) : await readBody(req);
       if (method === "POST" && isApi) {
-        const guardErr = validateHostBoundaryGuard(pathname, method, bodyBuf);
+        const guardErr = validateHostBoundaryGuard(pathname, method, bodyBuf, productRegistry);
         if (guardErr) {
           return sendJson(res, guardErr.status, guardErr.body);
         }

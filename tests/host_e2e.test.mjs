@@ -1304,6 +1304,58 @@ s.close()
     }
   }
 
+  // 11. GLOWRIVIA-HOST V1 single-source catalog, modular UI/adapter separation & fail-closed guards
+  const catResp = await fetch(`${hostUrl}/api/v1/catalog`);
+  assert.equal(catResp.status, 200);
+  const catJson = await catResp.json();
+  const catRaw = JSON.stringify(catJson);
+  assert.equal(catJson.platform.brand, "Glowrivia.io");
+  assert.equal(catJson.platform.host_identity, "glowrivia-host");
+  assert.equal(catJson.platform.billing_enabled, false);
+  // Zero internal upstream URL/port/path leaks in public catalog
+  assert.ok(!/127\.0\.0\.1|localhost|8788|\/glow\/|\/home\/vernon/i.test(catRaw), "public catalog must never leak internal upstream info");
+
+  const catById = new Map(catJson.products.map((p) => [p.product_id, p]));
+  assert.equal(catById.get("glow_code")?.executable, true);
+  assert.equal(catById.get("ai_assurance")?.executable, true);
+  assert.deepEqual(
+    catById.get("glow_code").supported_domains.map((d) => d.id),
+    ["video-factory", "saas-api-auth", "fintech-ledger", "data-etl"],
+    "Glow Code domain dropdown must reflect frozen v01 4 real domains"
+  );
+  for (const unconnectedId of ["godfather_capability", "post_production", "video", "web", "audio", "animation", "education"]) {
+    const item = catById.get(unconnectedId);
+    assert.ok(item, `catalog must declare ${unconnectedId}`);
+    assert.equal(item.executable, false, `${unconnectedId} must not be executable`);
+    assert.equal(item.execution_status, "NOT_CONNECTED");
+    const execBlock = await fetch(`${hostUrl}/api/v1/products/${unconnectedId}/execute`, { method: "POST", body: "{}" });
+    assert.equal(execBlock.status, 501, `${unconnectedId} execute must fail closed 501`);
+    const execBlockJson = await execBlock.json();
+    assert.equal(execBlockJson.error_code, "PRODUCT_NOT_CONNECTED");
+  }
+  // Auto is internal-only: absent from public executable list, blocked 403 on execute
+  assert.ok(!catById.has("auto"), "Auto must not appear as a public catalog product");
+  assert.equal(catJson.internal_only_policy.products[0].product_id, "auto");
+  assert.equal(catJson.internal_only_policy.products[0].visibility, "INTERNAL_ONLY");
+  const autoExec = await fetch(`${hostUrl}/api/v1/products/auto/execute`, { method: "POST", body: "{}" });
+  assert.equal(autoExec.status, 403);
+  assert.equal((await autoExec.json()).error_code, "INTERNAL_ONLY_PRODUCT");
+
+  // Active product execute guard directs callers to canonical Core-backed endpoints (never bypasses Core)
+  const gcExecGuard = await fetch(`${hostUrl}/api/v1/products/glow_code/execute`, { method: "POST", body: "{}" });
+  assert.equal(gcExecGuard.status, 400);
+  assert.equal((await gcExecGuard.json()).error_code, "USE_CANONICAL_PRODUCT_ENDPOINT");
+
+  // Modular UI assets & SPA tool pages serve cleanly with strict CSP
+  for (const uiPath of ["/catalog", "/tools/glow-code", "/tools/video", "/modules/catalog_view.js", "/modules/glow_code_view.js", "/modules/ai_assurance_view.js"]) {
+    const r = await fetch(`${hostUrl}${uiPath}`);
+    assert.equal(r.status, 200, `UI asset/route ${uiPath} must return 200`);
+    assert.ok(r.headers.get("content-security-policy"), `CSP required on ${uiPath}`);
+  }
+  const hCheck = await (await fetch(`${hostUrl}/api/v1/health`)).json();
+  assert.equal(hCheck.platform_host, "glowrivia-host");
+  assert.equal(hCheck.host_service, "glow-meta-assurance-host");
+
   // Validate ops/Caddyfile.example uses valid Caddy v2 TLS 1.3 block syntax, port 8792 & X-GLOW-Ingress-Auth
   const caddyTxt = fs.readFileSync(path.join(hostRoot, "ops", "Caddyfile.example"), "utf8");
   assert.match(caddyTxt, /tls\s*\{\s*protocols\s+tls1\.3\s*\}/);
