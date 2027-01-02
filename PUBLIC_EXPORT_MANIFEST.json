@@ -11,6 +11,7 @@
   "allowed_files": [
     ".env.example",
     ".gitignore",
+    "AGENTS.md",
     "COMMERCIAL_PACKAGES_AND_BILLING_SPEC.md",
     "DEPLOYMENT_RUNBOOK.md",
     "DESIGN_LOCK_GLOWRIVIA_HOST_V1.md",

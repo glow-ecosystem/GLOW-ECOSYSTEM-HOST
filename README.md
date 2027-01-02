@@ -1,5 +1,8 @@
 # Glowrivia.io Ecosystem HOST (`glow-ecosystem/GLOW-ECOSYSTEM-HOST`)
 
+> **Developer/agent work entry (2027-01-02):** Read [AGENTS.md](AGENTS.md) and obtain the approved assignment before work. GitHub sandbox is the default; local/heavy tests and release/deploy require separate authorization. Report evidence through the approved project record, not chat alone. Public documentation must remain declassified.
+
+
 Public, zero-dependency **Node.js 24** Web UI & API/MCP Gateway for **Glowrivia.io** (canonical repo `glow-ecosystem/GLOW-ECOSYSTEM-HOST`, Repo ID `1411525405`, formerly `glow-ecosystem/GLOW-META-ASSURANCE-HOST`; runtime identity `glowrivia-host` with backward-compatible service identity `glow-meta-assurance-host`) — serving Core-backed **Glow Code** and **GLOW AI Assurance** directly while presenting dedicated **GLOW Video HOST** (`GLOW-VIDEO-HOST`) and **GLOW Studio** (`Hậu Kỳ Một Chạm`, `Audio Factory`, `Animation Factory`) truthfully as separate-HOST ecosystem directory entries without direct adapters or unconfirmed external links.
 
 ## Architecture (GLOW HOST Hybrid Formula v1 Candidate)
